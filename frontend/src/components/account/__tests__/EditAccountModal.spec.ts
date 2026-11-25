@@ -336,6 +336,95 @@ describe('EditAccountModal', () => {
 
   afterEach(() => vi.useRealTimers())
 
+  describe('custom Messages relay token audience', () => {
+    const origin = 'https://gateway.example:443'
+
+    function openRelay(type: string, credentials: Record<string, unknown>) {
+      const account = { ...buildAccount(), platform: 'anthropic', type, credentials,
+        custom_base_url_enabled: true, custom_base_url: origin + '/messages' }
+      updateAccountMock.mockReset().mockResolvedValue(account)
+      checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+      return mountModal(account)
+    }
+
+    it.each(['oauth', 'setup-token'])('saves an explicitly entered receiver origin on %s', async (type) => {
+      const wrapper = openRelay(type, { token_type: 'Bearer' })
+      const field = wrapper.get<HTMLInputElement>('#relay-token-audience')
+      expect(field.element.value).toBe('')
+      await field.setValue(origin)
+      await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+      const credentials = updateAccountMock.mock.calls[0]?.[1]?.credentials
+      expect(credentials).toMatchObject({ token_audience: origin, token_type: 'Bearer' })
+      expect(credentials).not.toHaveProperty('scope')
+      wrapper.unmount()
+    })
+
+    it.each([undefined, ' legacy-audience '])('preserves untouched stored audience %s', async (audience) => {
+      const wrapper = openRelay('oauth', audience ? { token_audience: audience } : {})
+      expect(wrapper.get<HTMLInputElement>('#relay-token-audience').element.value).toBe(audience || '')
+      await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+      expect(updateAccountMock).toHaveBeenCalledOnce()
+      expect(updateAccountMock.mock.calls[0][1].credentials.token_audience).toBe(audience)
+      wrapper.unmount()
+    })
+
+    it('clears the audience and hides the input when the relay is disabled', async () => {
+      const wrapper = openRelay('setup-token', { token_audience: origin })
+      await wrapper.get('button[aria-label="admin.accounts.quotaControl.customBaseUrl.label"]').trigger('click')
+      expect(wrapper.find('#relay-token-audience').exists()).toBe(false)
+      await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+      expect(updateAccountMock.mock.calls[0][1].credentials.token_audience).toBe('')
+      expect(updateAccountMock.mock.calls[0][1].extra.custom_base_url_enabled).toBeUndefined()
+      wrapper.unmount()
+    })
+
+    it('rejects a different recipient and allows explicitly clearing the field', async () => {
+      const wrapper = openRelay('oauth', { token_audience: origin })
+      const field = wrapper.get('#relay-token-audience')
+      await field.setValue('https://different.example')
+      await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+      expect(updateAccountMock).not.toHaveBeenCalled()
+      await field.setValue('')
+      await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+      expect(updateAccountMock.mock.calls[0][1].credentials.token_audience).toBe('')
+      wrapper.unmount()
+    })
+  })
+
+  it.each(['oauth', 'setup-token'])('edits the Anthropic %s inventory and preserves other mappings', async (type) => {
+    const haiku = 'claude-haiku-4-5-20251001'
+    const opus = 'claude-opus-4-6'
+    const mappings = { 'public-claude': opus, 'legacy-*': opus }
+    const account = { ...buildAccount(), platform: 'anthropic', type, credentials: {
+      model_mapping: { ...mappings, [opus]: opus }, token_type: 'Bearer'
+    } }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    const selector = wrapper.getComponent(ModelWhitelistSelectorStub)
+    expect(selector.props('modelValue')).toEqual([opus])
+    selector.vm.$emit('update:modelValue', [opus, haiku])
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock.mock.calls[0]?.[1]?.credentials).toMatchObject({
+      model_mapping: { ...mappings, [opus]: opus, [haiku]: haiku }, token_type: 'Bearer'
+    })
+    wrapper.unmount()
+  })
+
+  it('sends an explicit empty mapping when clearing the last Anthropic model', async () => {
+    const haiku = 'claude-haiku-4-5-20251001'
+    const account = { ...buildAccount(), platform: 'anthropic', type: 'oauth', credentials: {
+      model_mapping: { [haiku]: haiku }
+    } }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    wrapper.getComponent(ModelWhitelistSelectorStub).vm.$emit('update:modelValue', [])
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock.mock.calls[0]?.[1]?.credentials?.model_mapping).toEqual({})
+    wrapper.unmount()
+  })
+
   it('passes existing non-identity mappings to the whitelist selector and preserves them on save', async () => {
     const account = buildAccount()
     account.credentials.model_mapping = { 'gpt-5.2': 'gpt-5.2', 'gpt-latest': 'deepseek-chat' }

@@ -600,6 +600,34 @@ func (_c *GroupCreate) SetModelPricing(v jsontext.Value) *GroupCreate {
 	return _c
 }
 
+// SetClaudeSubagentRoutingEnabled sets the "claude_subagent_routing_enabled" field.
+func (_c *GroupCreate) SetClaudeSubagentRoutingEnabled(v bool) *GroupCreate {
+	_c.mutation.SetClaudeSubagentRoutingEnabled(v)
+	return _c
+}
+
+// SetNillableClaudeSubagentRoutingEnabled sets the "claude_subagent_routing_enabled" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableClaudeSubagentRoutingEnabled(v *bool) *GroupCreate {
+	if v != nil {
+		_c.SetClaudeSubagentRoutingEnabled(*v)
+	}
+	return _c
+}
+
+// SetClaudeCodeVersion sets the "claude_code_version" field.
+func (_c *GroupCreate) SetClaudeCodeVersion(v string) *GroupCreate {
+	_c.mutation.SetClaudeCodeVersion(v)
+	return _c
+}
+
+// SetNillableClaudeCodeVersion sets the "claude_code_version" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableClaudeCodeVersion(v *string) *GroupCreate {
+	if v != nil {
+		_c.SetClaudeCodeVersion(*v)
+	}
+	return _c
+}
+
 // SetClaudeCodeOnly sets the "claude_code_only" field.
 func (_c *GroupCreate) SetClaudeCodeOnly(v bool) *GroupCreate {
 	_c.mutation.SetClaudeCodeOnly(v)
@@ -1151,6 +1179,14 @@ func (_c *GroupCreate) defaults() error {
 		v := group.DefaultLongContextPricingEnabled
 		_c.mutation.SetLongContextPricingEnabled(v)
 	}
+	if _, ok := _c.mutation.ClaudeSubagentRoutingEnabled(); !ok {
+		v := group.DefaultClaudeSubagentRoutingEnabled
+		_c.mutation.SetClaudeSubagentRoutingEnabled(v)
+	}
+	if _, ok := _c.mutation.ClaudeCodeVersion(); !ok {
+		v := group.DefaultClaudeCodeVersion
+		_c.mutation.SetClaudeCodeVersion(v)
+	}
 	if _, ok := _c.mutation.ClaudeCodeOnly(); !ok {
 		v := group.DefaultClaudeCodeOnly
 		_c.mutation.SetClaudeCodeOnly(v)
@@ -1370,6 +1406,17 @@ func (_c *GroupCreate) check() error {
 	}
 	if _, ok := _c.mutation.LongContextPricingEnabled(); !ok {
 		return &ValidationError{Name: "long_context_pricing_enabled", err: errors.New(`ent: missing required field "Group.long_context_pricing_enabled"`)}
+	}
+	if _, ok := _c.mutation.ClaudeSubagentRoutingEnabled(); !ok {
+		return &ValidationError{Name: "claude_subagent_routing_enabled", err: errors.New(`ent: missing required field "Group.claude_subagent_routing_enabled"`)}
+	}
+	if _, ok := _c.mutation.ClaudeCodeVersion(); !ok {
+		return &ValidationError{Name: "claude_code_version", err: errors.New(`ent: missing required field "Group.claude_code_version"`)}
+	}
+	if v, ok := _c.mutation.ClaudeCodeVersion(); ok {
+		if err := group.ClaudeCodeVersionValidator(v); err != nil {
+			return &ValidationError{Name: "claude_code_version", err: fmt.Errorf(`ent: validator failed for field "Group.claude_code_version": %w`, err)}
+		}
 	}
 	if _, ok := _c.mutation.ClaudeCodeOnly(); !ok {
 		return &ValidationError{Name: "claude_code_only", err: errors.New(`ent: missing required field "Group.claude_code_only"`)}
@@ -1650,6 +1697,14 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.ModelPricing(); ok {
 		_spec.SetField(group.FieldModelPricing, field.TypeJSON, value)
 		_node.ModelPricing = value
+	}
+	if value, ok := _c.mutation.ClaudeSubagentRoutingEnabled(); ok {
+		_spec.SetField(group.FieldClaudeSubagentRoutingEnabled, field.TypeBool, value)
+		_node.ClaudeSubagentRoutingEnabled = value
+	}
+	if value, ok := _c.mutation.ClaudeCodeVersion(); ok {
+		_spec.SetField(group.FieldClaudeCodeVersion, field.TypeString, value)
+		_node.ClaudeCodeVersion = value
 	}
 	if value, ok := _c.mutation.ClaudeCodeOnly(); ok {
 		_spec.SetField(group.FieldClaudeCodeOnly, field.TypeBool, value)
@@ -2630,6 +2685,30 @@ func (u *GroupUpsert) UpdateModelPricing() *GroupUpsert {
 // ClearModelPricing clears the value of the "model_pricing" field.
 func (u *GroupUpsert) ClearModelPricing() *GroupUpsert {
 	u.SetNull(group.FieldModelPricing)
+	return u
+}
+
+// SetClaudeSubagentRoutingEnabled sets the "claude_subagent_routing_enabled" field.
+func (u *GroupUpsert) SetClaudeSubagentRoutingEnabled(v bool) *GroupUpsert {
+	u.Set(group.FieldClaudeSubagentRoutingEnabled, v)
+	return u
+}
+
+// UpdateClaudeSubagentRoutingEnabled sets the "claude_subagent_routing_enabled" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateClaudeSubagentRoutingEnabled() *GroupUpsert {
+	u.SetExcluded(group.FieldClaudeSubagentRoutingEnabled)
+	return u
+}
+
+// SetClaudeCodeVersion sets the "claude_code_version" field.
+func (u *GroupUpsert) SetClaudeCodeVersion(v string) *GroupUpsert {
+	u.Set(group.FieldClaudeCodeVersion, v)
+	return u
+}
+
+// UpdateClaudeCodeVersion sets the "claude_code_version" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateClaudeCodeVersion() *GroupUpsert {
+	u.SetExcluded(group.FieldClaudeCodeVersion)
 	return u
 }
 
@@ -3879,6 +3958,34 @@ func (u *GroupUpsertOne) UpdateModelPricing() *GroupUpsertOne {
 func (u *GroupUpsertOne) ClearModelPricing() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.ClearModelPricing()
+	})
+}
+
+// SetClaudeSubagentRoutingEnabled sets the "claude_subagent_routing_enabled" field.
+func (u *GroupUpsertOne) SetClaudeSubagentRoutingEnabled(v bool) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetClaudeSubagentRoutingEnabled(v)
+	})
+}
+
+// UpdateClaudeSubagentRoutingEnabled sets the "claude_subagent_routing_enabled" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateClaudeSubagentRoutingEnabled() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateClaudeSubagentRoutingEnabled()
+	})
+}
+
+// SetClaudeCodeVersion sets the "claude_code_version" field.
+func (u *GroupUpsertOne) SetClaudeCodeVersion(v string) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetClaudeCodeVersion(v)
+	})
+}
+
+// UpdateClaudeCodeVersion sets the "claude_code_version" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateClaudeCodeVersion() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateClaudeCodeVersion()
 	})
 }
 
@@ -5353,6 +5460,34 @@ func (u *GroupUpsertBulk) UpdateModelPricing() *GroupUpsertBulk {
 func (u *GroupUpsertBulk) ClearModelPricing() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.ClearModelPricing()
+	})
+}
+
+// SetClaudeSubagentRoutingEnabled sets the "claude_subagent_routing_enabled" field.
+func (u *GroupUpsertBulk) SetClaudeSubagentRoutingEnabled(v bool) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetClaudeSubagentRoutingEnabled(v)
+	})
+}
+
+// UpdateClaudeSubagentRoutingEnabled sets the "claude_subagent_routing_enabled" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateClaudeSubagentRoutingEnabled() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateClaudeSubagentRoutingEnabled()
+	})
+}
+
+// SetClaudeCodeVersion sets the "claude_code_version" field.
+func (u *GroupUpsertBulk) SetClaudeCodeVersion(v string) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetClaudeCodeVersion(v)
+	})
+}
+
+// UpdateClaudeCodeVersion sets the "claude_code_version" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateClaudeCodeVersion() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateClaudeCodeVersion()
 	})
 }
 

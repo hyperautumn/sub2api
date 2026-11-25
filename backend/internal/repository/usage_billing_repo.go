@@ -42,6 +42,11 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 		}
 	}()
 
+	if cmd.WorkspaceReservationID != 0 {
+		if err := lockCustomerWorkspace(ctx, tx, cmd.UserID); err != nil {
+			return nil, err
+		}
+	}
 	applied, err := r.claimUsageBillingKey(ctx, tx, cmd)
 	if err != nil {
 		return nil, err
@@ -52,6 +57,10 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 
 	result := &service.UsageBillingApplyResult{Applied: true}
 	if err := r.applyUsageBillingEffects(ctx, tx, cmd, result); err != nil {
+		return nil, err
+	}
+
+	if err := settleCustomerWorkspace(ctx, tx, cmd); err != nil {
 		return nil, err
 	}
 

@@ -26,9 +26,10 @@ const (
 // separate from the final outbound request tier until usage recording resolves
 // the billable tier for the selected credential protocol.
 type upstreamResponseModelObserver struct {
-	first    string
-	terminal string
-	conflict bool
+	onAnthropicMessage func(id, model string)
+	first              string
+	terminal           string
+	conflict           bool
 
 	// firstTier holds the first non-terminal tier declaration; it is discarded
 	// when later non-terminal declarations disagree. terminalTier comes from a
@@ -88,8 +89,24 @@ func (o *upstreamResponseModelObserver) ObserveOpenAI(payload []byte, eventType 
 }
 
 func (o *upstreamResponseModelObserver) ObserveAnthropic(payload []byte) {
+	if o == nil {
+		return
+	}
 	model := firstValidTrimmedGJSONString(payload, "message.model", "model")
 	o.Observe(model, false)
+	if o.onAnthropicMessage != nil {
+		var id string
+		switch gjson.GetBytes(payload, "type").String() {
+		case "message_start":
+			id = gjson.GetBytes(payload, "message.id").String()
+		case "message":
+			id = gjson.GetBytes(payload, "id").String()
+		}
+		if id != "" {
+			o.onAnthropicMessage(id, model)
+			o.onAnthropicMessage = nil
+		}
+	}
 	// usage.speed travels with the message object (message_start in streams,
 	// the top-level body otherwise), i.e. only in payloads that declare a model.
 	if model == "" {
@@ -188,6 +205,9 @@ func (o *upstreamResponseModelObserver) Conflict() bool {
 func beginUpstreamResponseModelObservation(c *gin.Context) *upstreamResponseModelObserver {
 	observer := &upstreamResponseModelObserver{}
 	if c != nil {
+		if f, ok := c.Get(haikuThreadObserverKey); ok {
+			observer.onAnthropicMessage, _ = f.(func(string, string))
+		}
 		c.Set(upstreamResponseModelObserverContextKey, observer)
 	}
 	return observer

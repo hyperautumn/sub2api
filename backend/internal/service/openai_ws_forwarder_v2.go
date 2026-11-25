@@ -343,6 +343,12 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		return nil, err
 	}
 
+	var identityAttempt *egresscapture.IdentityAttempt
+	if egresscapture.IdentityEnabled(ctx) {
+		identityAttempt = egresscapture.StartIdentityWebSocket(ctx, account.ID, wsURL, lease.conn.identityDialHeaders,
+			lease.HandshakeHeaders(), egresscapture.MarshalWebSocketRequest(payload), lease.conn.identityRoute)
+		defer identityAttempt.Finish(nil)
+	}
 	var payloadCapture *egresscapture.Attempt
 	if egresscapture.CaptureEnabled(ctx) {
 		payloadCapture = egresscapture.StartWebSocket(ctx, account.ID, wsURL, wsHeaders, lease.HandshakeHeaders(),
@@ -351,6 +357,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	}
 	if err := lease.WriteJSONWithContextTimeout(ctx, payload, s.openAIWSWriteTimeout()); err != nil {
 		payloadCapture.FinishWebSocket(err)
+		identityAttempt.Finish(err)
 		lease.MarkBroken()
 		logOpenAIWSModeInfo(
 			"write_request_fail account_id=%d conn_id=%s cause=%s payload_bytes=%d",
@@ -361,6 +368,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		)
 		return nil, wrapOpenAIWSFallback("write_request", err)
 	}
+	identityAttempt.MarkWritten()
 	if debugEnabled {
 		logOpenAIWSModeDebug(
 			"write_request_sent account_id=%d conn_id=%s stream=%v payload_bytes=%d previous_response_id=%s",
@@ -620,6 +628,7 @@ readLoop:
 			message = normalized
 		}
 
+		identityAttempt.ObserveFrame(message)
 		eventType, eventResponseID, responseField := parseOpenAIWSEventEnvelope(message)
 		if eventType == "" {
 			continue

@@ -163,6 +163,8 @@ export default {
 
   // Navigation
   nav: {
+    customerWorkspace: '用户管理（新版）',
+    groupWorkspace: '分组管理（新版）',
     dashboard: '仪表盘',
     announcements: '公告',
     apiKeys: 'API 密钥',

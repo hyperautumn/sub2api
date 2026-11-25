@@ -380,6 +380,7 @@ func normalizeCreateGroupInputForSimpleMode(input *CreateGroupInput) {
 	}
 	*input = CreateGroupInput{
 		Name: input.Name, Description: input.Description, I18n: input.I18n, Platform: input.Platform,
+		ClaudeSubagentRoutingEnabled: input.ClaudeSubagentRoutingEnabled, ClaudeCodeVersion: input.ClaudeCodeVersion,
 		RateMultiplier: 1, SubscriptionType: SubscriptionTypeStandard,
 	}
 }
@@ -388,7 +389,7 @@ func normalizeUpdateGroupInputForSimpleMode(input *UpdateGroupInput) {
 	if input == nil {
 		return
 	}
-	*input = UpdateGroupInput{Name: input.Name, Description: input.Description, I18n: input.I18n}
+	*input = UpdateGroupInput{Name: input.Name, Description: input.Description, I18n: input.I18n, ClaudeSubagentRoutingEnabled: input.ClaudeSubagentRoutingEnabled, ClaudeCodeVersion: input.ClaudeCodeVersion}
 }
 
 func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupInput) (*Group, error) {
@@ -407,6 +408,9 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 	}
 
 	platform := NormalizeGroupPlatform(input.Platform)
+	if err := s.validateClaudeGroupOptions(ctx, platform, input.ClaudeSubagentRoutingEnabled, input.ClaudeCodeVersion, ""); err != nil {
+		return nil, err
+	}
 	// 固定账号 manifest 配置：账号绑定发生在创建之后，创建时无法校验成员关系，
 	// 拒绝开启并在创建后的编辑里配置。
 	if normalizeCodexModelsManifestConfig(platform, input.CodexModelsManifestConfig).Enabled {
@@ -617,6 +621,8 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		AudioRealtimePricePerMin:        audioRealtimePricePerMin,
 		AudioTTSPricePerMillionChars:    audioTTSPricePerMillionChars,
 		AudioSTTPricePerHour:            audioSTTPricePerHour,
+		ClaudeSubagentRoutingEnabled:    input.ClaudeSubagentRoutingEnabled,
+		ClaudeCodeVersion:               input.ClaudeCodeVersion,
 		ClaudeCodeOnly:                  input.ClaudeCodeOnly,
 		FallbackGroupID:                 input.FallbackGroupID,
 		FallbackGroupIDOnInvalidRequest: fallbackOnInvalidRequest,
@@ -963,6 +969,20 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	}
 
 	// Claude Code 客户端限制
+	oldClaudeVersion := group.ClaudeCodeVersion
+	if group.Platform != PlatformAnthropic {
+		group.ClaudeSubagentRoutingEnabled = false
+		group.ClaudeCodeVersion = ""
+	}
+	if input.ClaudeSubagentRoutingEnabled != nil {
+		group.ClaudeSubagentRoutingEnabled = *input.ClaudeSubagentRoutingEnabled
+	}
+	if input.ClaudeCodeVersion != nil {
+		group.ClaudeCodeVersion = *input.ClaudeCodeVersion
+	}
+	if err := s.validateClaudeGroupOptions(ctx, group.Platform, group.ClaudeSubagentRoutingEnabled, group.ClaudeCodeVersion, oldClaudeVersion); err != nil {
+		return nil, err
+	}
 	if input.ClaudeCodeOnly != nil {
 		group.ClaudeCodeOnly = *input.ClaudeCodeOnly
 	}

@@ -113,6 +113,24 @@ func TestBuildVertexAnthropicRequestBody(t *testing.T) {
 	require.Equal(t, "hi", gjson.GetBytes(got, "messages.0.content").String())
 }
 
+func TestBuildVertexAnthropicRequestBodyPreservesNestedValues(t *testing.T) {
+	const system = `[{"type":"text","text":"x-anthropic-billing-header: cc_is_subagent=true;","sequence":9007199254740993,"nested":{"model":"unchanged"}},{"type":"text","text":"instructions"}]`
+	const messages = `[{"role":"user","content":[{"type":"tool_result","content":"ok","sequence":18446744073709551615}]}]`
+	body := []byte(`{"model":"routed","system":` + system + `,"messages":` + messages + `}`)
+	got, err := buildVertexAnthropicRequestBody(body)
+	require.NoError(t, err)
+	require.Equal(t, system, gjson.GetBytes(got, "system").Raw)
+	require.Equal(t, messages, gjson.GetBytes(got, "messages").Raw)
+}
+
+func TestBuildVertexAnthropicRequestBodyRejectsInvalidEnvelope(t *testing.T) {
+	for _, raw := range []string{"", "{", "null", "[]", `"string"`, "{} trailing"} {
+		got, err := buildVertexAnthropicRequestBody([]byte(raw))
+		require.Error(t, err, raw)
+		require.Nil(t, got)
+	}
+}
+
 func TestBuildVertexGeminiURLRejectsInvalidLocation(t *testing.T) {
 	_, err := buildVertexGeminiURL("my-project", "us-central1/path", "gemini-3-pro", "generateContent", false)
 	require.Error(t, err)

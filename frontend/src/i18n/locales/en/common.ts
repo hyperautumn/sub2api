@@ -163,6 +163,8 @@ export default {
 
   // Navigation
   nav: {
+    customerWorkspace: 'Users (New)',
+    groupWorkspace: 'Groups (New)',
     dashboard: 'Dashboard',
     announcements: 'Announcements',
     apiKeys: 'API Keys',

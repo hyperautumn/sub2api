@@ -62,6 +62,8 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 
 	setOpsRequestContext(c, "", false)
 
+	c.Request = rememberRequestIdentity(c.Request, apiKey, body, false)
+
 	// Validate JSON
 	if !gjson.ValidBytes(body) {
 		logRequestBodyParseFailure(reqLog, body, nil)

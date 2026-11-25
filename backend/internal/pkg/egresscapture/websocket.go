@@ -16,7 +16,7 @@ const frameMediaType = "application/x-sub2api-websocket-frames"
 // StartWebSocket records the logical upstream turn after WebSocket negotiation.
 // The header status, when known, belongs to the connection handshake.
 func StartWebSocket(ctx context.Context, accountID int64, target string, headers, handshake http.Header, request []byte) *Attempt {
-	if _, ok := ctx.Value(contextKey{}).(*recorder); !ok {
+	if _, ok := ctx.Value(contextKey{}).(captureScope); !ok {
 		return nil
 	}
 	u, err := url.Parse(target)
@@ -31,7 +31,7 @@ func StartWebSocket(ctx context.Context, accountID int64, target string, headers
 		a.requestHeader = make(http.Header)
 	}
 	a.requestHeader.Set("Content-Type", "application/json")
-	a.responseHeader = handshake.Clone()
+	a.responseHeader = captureHeaders(handshake, a.owner.allKeys)
 	if a.responseHeader == nil {
 		a.responseHeader = make(http.Header)
 	}
@@ -44,7 +44,7 @@ func StartWebSocket(ctx context.Context, accountID int64, target string, headers
 
 // CaptureEnabled is a cheap check before serializing a WebSocket request.
 func CaptureEnabled(ctx context.Context) bool {
-	_, enabled := ctx.Value(contextKey{}).(*recorder)
+	_, enabled := ctx.Value(contextKey{}).(captureScope)
 	return enabled
 }
 

@@ -255,6 +255,16 @@ func LongContextPricingEnabled(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldLongContextPricingEnabled, v))
 }
 
+// ClaudeSubagentRoutingEnabled applies equality check predicate on the "claude_subagent_routing_enabled" field. It's identical to ClaudeSubagentRoutingEnabledEQ.
+func ClaudeSubagentRoutingEnabled(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldClaudeSubagentRoutingEnabled, v))
+}
+
+// ClaudeCodeVersion applies equality check predicate on the "claude_code_version" field. It's identical to ClaudeCodeVersionEQ.
+func ClaudeCodeVersion(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldClaudeCodeVersion, v))
+}
+
 // ClaudeCodeOnly applies equality check predicate on the "claude_code_only" field. It's identical to ClaudeCodeOnlyEQ.
 func ClaudeCodeOnly(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldClaudeCodeOnly, v))
@@ -2098,6 +2108,81 @@ func ModelPricingIsNil() predicate.Group {
 // ModelPricingNotNil applies the NotNil predicate on the "model_pricing" field.
 func ModelPricingNotNil() predicate.Group {
 	return predicate.Group(sql.FieldNotNull(FieldModelPricing))
+}
+
+// ClaudeSubagentRoutingEnabledEQ applies the EQ predicate on the "claude_subagent_routing_enabled" field.
+func ClaudeSubagentRoutingEnabledEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldClaudeSubagentRoutingEnabled, v))
+}
+
+// ClaudeSubagentRoutingEnabledNEQ applies the NEQ predicate on the "claude_subagent_routing_enabled" field.
+func ClaudeSubagentRoutingEnabledNEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldClaudeSubagentRoutingEnabled, v))
+}
+
+// ClaudeCodeVersionEQ applies the EQ predicate on the "claude_code_version" field.
+func ClaudeCodeVersionEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldClaudeCodeVersion, v))
+}
+
+// ClaudeCodeVersionNEQ applies the NEQ predicate on the "claude_code_version" field.
+func ClaudeCodeVersionNEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldClaudeCodeVersion, v))
+}
+
+// ClaudeCodeVersionIn applies the In predicate on the "claude_code_version" field.
+func ClaudeCodeVersionIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldIn(FieldClaudeCodeVersion, vs...))
+}
+
+// ClaudeCodeVersionNotIn applies the NotIn predicate on the "claude_code_version" field.
+func ClaudeCodeVersionNotIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldNotIn(FieldClaudeCodeVersion, vs...))
+}
+
+// ClaudeCodeVersionGT applies the GT predicate on the "claude_code_version" field.
+func ClaudeCodeVersionGT(v string) predicate.Group {
+	return predicate.Group(sql.FieldGT(FieldClaudeCodeVersion, v))
+}
+
+// ClaudeCodeVersionGTE applies the GTE predicate on the "claude_code_version" field.
+func ClaudeCodeVersionGTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldGTE(FieldClaudeCodeVersion, v))
+}
+
+// ClaudeCodeVersionLT applies the LT predicate on the "claude_code_version" field.
+func ClaudeCodeVersionLT(v string) predicate.Group {
+	return predicate.Group(sql.FieldLT(FieldClaudeCodeVersion, v))
+}
+
+// ClaudeCodeVersionLTE applies the LTE predicate on the "claude_code_version" field.
+func ClaudeCodeVersionLTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldLTE(FieldClaudeCodeVersion, v))
+}
+
+// ClaudeCodeVersionContains applies the Contains predicate on the "claude_code_version" field.
+func ClaudeCodeVersionContains(v string) predicate.Group {
+	return predicate.Group(sql.FieldContains(FieldClaudeCodeVersion, v))
+}
+
+// ClaudeCodeVersionHasPrefix applies the HasPrefix predicate on the "claude_code_version" field.
+func ClaudeCodeVersionHasPrefix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasPrefix(FieldClaudeCodeVersion, v))
+}
+
+// ClaudeCodeVersionHasSuffix applies the HasSuffix predicate on the "claude_code_version" field.
+func ClaudeCodeVersionHasSuffix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasSuffix(FieldClaudeCodeVersion, v))
+}
+
+// ClaudeCodeVersionEqualFold applies the EqualFold predicate on the "claude_code_version" field.
+func ClaudeCodeVersionEqualFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldEqualFold(FieldClaudeCodeVersion, v))
+}
+
+// ClaudeCodeVersionContainsFold applies the ContainsFold predicate on the "claude_code_version" field.
+func ClaudeCodeVersionContainsFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldContainsFold(FieldClaudeCodeVersion, v))
 }
 
 // ClaudeCodeOnlyEQ applies the EQ predicate on the "claude_code_only" field.

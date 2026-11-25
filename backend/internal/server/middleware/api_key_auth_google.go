@@ -140,6 +140,9 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 		// 简易模式：跳过余额和订阅检查
 		if cfg.RunMode == config.RunModeSimple {
 			c.Set(string(ContextKeyAPIKey), apiKey)
+			if store := apiKeyService.CustomerWorkspace(); store != nil {
+				c.Request = c.Request.WithContext(service.WithCustomerWorkspaceRepository(c.Request.Context(), store))
+			}
 			c.Request = egresscapture.WithVerifiedKey(c.Request, apiKey.ID)
 			c.Set(string(ContextKeyUser), AuthSubject{
 				UserID:      apiKey.User.ID,
@@ -211,6 +214,9 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 		}
 
 		c.Set(string(ContextKeyAPIKey), apiKey)
+		if store := apiKeyService.CustomerWorkspace(); store != nil {
+			c.Request = c.Request.WithContext(service.WithCustomerWorkspaceRepository(c.Request.Context(), store))
+		}
 		c.Request = egresscapture.WithVerifiedKey(c.Request, apiKey.ID)
 		c.Set(string(ContextKeyUser), AuthSubject{
 			UserID:      apiKey.User.ID,

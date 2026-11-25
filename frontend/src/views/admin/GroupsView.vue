@@ -120,14 +120,15 @@
           :data="groups"
           :loading="loading"
           :server-side-sort="true"
+          :expanded-row-keys="groupWorkspace ? expandedWorkspaceRows : undefined"
           default-sort-key="sort_order"
           default-sort-order="asc"
           @sort="handleSort"
         >
-          <template #cell-name="{ value }">
-            <span class="font-medium text-gray-900 dark:text-white">{{
-              value
-            }}</span>
+          <template #cell-name="{ row, value }">
+            <RouterLink v-if="groupWorkspace" :to="{ name: 'AdminGroupWorkspaceDetail', params: { id: row.id } }"
+              class="font-medium text-gray-900 hover:text-primary-600 hover:underline dark:text-white dark:hover:text-primary-400">{{ value }}</RouterLink>
+            <span v-else class="font-medium text-gray-900 dark:text-white">{{ value }}</span>
           </template>
 
           <template #cell-id="{ value }">
@@ -185,7 +186,7 @@
               </span>
               <!-- Subscription Limits - compact single line -->
               <div
-                v-if="row.subscription_type === 'subscription'"
+                v-if="row.subscription_type === 'subscription' && !groupWorkspace"
                 class="space-y-0.5 text-xs text-gray-500 dark:text-gray-400"
               >
                 <div
@@ -332,6 +333,45 @@
             <span v-else class="text-xs text-gray-400">—</span>
           </template>
 
+          <template #header-workspace_windows>
+            <span>{{ t('workspace.usageWindows') }}<span class="mt-0.5 block text-[11px] font-normal normal-case">{{ t('workspace.averageUsed') }}</span></span>
+          </template>
+          <template #header-workspace_quota>
+            <span>{{ t('workspace.accountQuota') }}<span class="mt-0.5 block text-[11px] font-normal normal-case">{{ t('workspace.quotaRemainingOfLimit') }}</span></span>
+          </template>
+          <template #cell-workspace_windows="{ row }">
+            <div v-if="workspaceWindows[row.id]?.tracked" class="min-w-36 max-w-64 space-y-1.5">
+              <GroupUsageWindowMeter window="5h" :value="groupWorkspaceWindowUsed(workspaceWindows[row.id].five_hour)" />
+              <GroupUsageWindowMeter window="7d" :value="groupWorkspaceWindowUsed(workspaceWindows[row.id].seven_day)" />
+              <div class="flex flex-wrap items-center justify-between gap-1">
+                <button type="button" class="inline-flex items-center gap-1 rounded py-1 text-xs font-semibold text-primary-700 hover:underline dark:text-primary-300"
+                  :aria-expanded="expandedWorkspaceGroup === row.id"
+                  :aria-controls="expandedWorkspaceGroup === row.id ? 'group-account-windows-' + row.id : undefined"
+                  @click="toggleWorkspaceRows(row.id)">
+                  {{ t(expandedWorkspaceGroup === row.id ? 'workspace.collapseWindows' : 'workspace.accountWindows') }}
+                  <Icon name="chevronDown" size="xs" :class="{ 'rotate-180': expandedWorkspaceGroup === row.id }" />
+                </button>
+                <span v-if="workspaceWindows[row.id].pending" class="text-xs text-gray-500 dark:text-dark-400">
+                  {{ t('workspace.windowPendingCount', { count: workspaceWindows[row.id].pending }) }}
+                </span>
+              </div>
+            </div>
+            <span v-else-if="workspaceWindowsLoading" class="text-xs text-gray-500">…</span>
+            <span v-else-if="workspaceWindowsError" class="text-xs text-red-600 dark:text-red-400">{{ workspaceWindowsError }}</span>
+            <span v-else class="text-xs text-gray-500 dark:text-dark-400">{{ t('workspace.windowNotSupported') }}</span>
+          </template>
+          <template #cell-workspace_quota="{ row }">
+            <span v-if="workspaceWindows[row.id]?.quota_limit" class="font-semibold tabular-nums">
+              {{ amount(workspaceWindows[row.id].quota_remaining) }}
+              <span class="font-normal text-gray-500 dark:text-dark-400">/ {{ amount(workspaceWindows[row.id].quota_limit) }}</span>
+            </span>
+            <span v-else class="text-xs text-gray-500">—</span>
+          </template>
+          <template #row-details="{ row }">
+            <GroupWorkspaceWindowAccounts :id="'group-account-windows-' + row.id" :accounts="workspaceAccountWindows"
+              :loading="workspaceDetailsLoading" :error="workspaceDetailsError" />
+          </template>
+
           <template #cell-usage="{ row }">
             <div v-if="usageLoading" class="text-xs text-gray-400">—</div>
             <div v-else class="space-y-0.5 text-xs">
@@ -380,7 +420,23 @@
           </template>
 
           <template #cell-actions="{ row }">
-            <div class="flex items-center gap-1">
+            <div v-if="groupWorkspace" class="flex items-center gap-2 whitespace-nowrap">
+              <button type="button" class="btn btn-secondary px-3 py-1.5 text-sm" @click="handleEdit(row)">
+                {{ t('common.edit') }}
+              </button>
+              <WorkspaceRowMenu>
+                <button v-if="!authStore.isSimpleMode" type="button" :disabled="duplicatingGroupIds.has(row.id)" @click="handleDuplicate(row)">
+                  {{ t('admin.groups.duplicate') }}
+                </button>
+                <button v-if="!authStore.isSimpleMode && row.platform === 'composite'" type="button" @click="handleCompositeRoutes(row)">
+                  {{ t('admin.groups.compositeRoutes.action') }}
+                </button>
+                <button type="button" class="text-red-600 dark:text-red-400" @click="handleDelete(row)">
+                  {{ t('common.delete') }}
+                </button>
+              </WorkspaceRowMenu>
+            </div>
+            <div v-else class="flex items-center gap-1">
               <button
                 @click="handleEdit(row)"
                 class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400"
@@ -610,6 +666,13 @@
           </select>
           <p class="input-hint">{{ t("admin.groups.copyAccounts.hint") }}</p>
         </div>
+        <ClaudeAgentGroupFields
+          v-if="createForm.platform === 'anthropic'"
+          :simple-mode="authStore.isSimpleMode"
+          v-model:enabled="createForm.claude_subagent_routing_enabled"
+          v-model:version="createForm.claude_code_version"
+        />
+
         <template v-if="!authStore.isSimpleMode">
         <div>
           <label class="input-label">{{
@@ -2172,6 +2235,14 @@
           />
           <p class="input-hint">{{ t("admin.groups.platformNotEditable") }}</p>
         </div>
+        <ClaudeAgentGroupFields
+          v-if="editForm.platform === 'anthropic'"
+          :simple-mode="authStore.isSimpleMode"
+          v-model:enabled="editForm.claude_subagent_routing_enabled"
+          v-model:version="editForm.claude_code_version"
+          :group-id="editingGroup?.id"
+        />
+
         <template v-if="!authStore.isSimpleMode">
         <!-- 从分组复制账号（编辑时） -->
         <div v-if="copyAccountsGroupOptionsForEdit.length > 0">
@@ -4316,7 +4387,14 @@ import {
   GROUP_PLATFORM_OPTIONS,
 } from "@/constants/platforms";
 import type { Column } from "@/components/common/types";
+import { RouterLink } from "vue-router";
 import AppLayout from "@/components/layout/AppLayout.vue";
+import WorkspaceRowMenu from "./workspace/WorkspaceRowMenu.vue";
+import GroupUsageWindowMeter from "./workspace/GroupUsageWindowMeter.vue";
+import GroupWorkspaceWindowAccounts from "./workspace/GroupWorkspaceWindowAccounts.vue";
+import { amount } from "./workspace/workspaceFormat";
+import { groupWorkspaceWindowUsed } from "@/api/admin/groups";
+import type { GroupWorkspaceWindowSummary, GroupWorkspaceWindowAccount } from "@/api/admin/groups";
 import TablePageLayout from "@/components/layout/TablePageLayout.vue";
 import DataTable from "@/components/common/DataTable.vue";
 import Pagination from "@/components/common/Pagination.vue";
@@ -4328,6 +4406,7 @@ import Select from "@/components/common/Select.vue";
 import PlatformIcon from "@/components/common/PlatformIcon.vue";
 import { platformLabel } from "@/utils/platformColors";
 import Icon from "@/components/icons/Icon.vue";
+import ClaudeAgentGroupFields from "@/components/admin/group/ClaudeAgentGroupFields.vue";
 import GroupI18nField from "@/components/admin/group/GroupI18nField.vue";
 import GroupRateMultipliersModal from "@/components/admin/group/GroupRateMultipliersModal.vue";
 import GroupRPMOverridesModal from "@/components/admin/group/GroupRPMOverridesModal.vue";
@@ -4484,16 +4563,17 @@ const groupPricingToAPI = (
     }));
 
 const { t } = useI18n();
+const props = defineProps<{ groupWorkspace?: boolean }>();
 const appStore = useAppStore();
 const authStore = useAuthStore();
 const onboardingStore = useOnboardingStore();
 
 const ALWAYS_VISIBLE_COLUMNS = new Set(["name", "actions"]);
 // Default hidden columns (hidden on first load / after schema bumps).
-const DEFAULT_HIDDEN_COLUMNS = ["id"];
-const HIDDEN_COLUMNS_KEY = "group-hidden-columns";
+const DEFAULT_HIDDEN_COLUMNS = props.groupWorkspace ? ["id", "rate_multiplier", "is_exclusive"] : ["id"];
+const HIDDEN_COLUMNS_KEY = props.groupWorkspace ? "workspace-group-hidden-columns" : "group-hidden-columns";
 // Bump when adding new default-hidden columns so existing admins pick them up once.
-const COLUMN_SETTINGS_VERSION_KEY = "group-column-settings-version";
+const COLUMN_SETTINGS_VERSION_KEY = props.groupWorkspace ? "workspace-group-column-settings-version" : "group-column-settings-version";
 const COLUMN_SETTINGS_VERSION = 2;
 const VERSION_NEW_HIDDEN_COLUMNS: Record<number, string[]> = {
   2: ["id"],
@@ -4508,7 +4588,11 @@ const allColumns = computed<Column[]>(() => {
     { key: "status", label: t("admin.groups.columns.status"), sortable: true },
     { key: "actions", label: t("admin.groups.columns.actions"), sortable: false },
   ];
-  if (authStore.isSimpleMode) return basic;
+  const workspaceColumns: Column[] = props.groupWorkspace ? [
+    { key: "workspace_windows", label: t("workspace.usageWindows"), sortable: false },
+    { key: "workspace_quota", label: t("workspace.accountQuota"), sortable: false },
+  ] : [];
+  if (authStore.isSimpleMode) return [...basic.slice(0, 4), ...workspaceColumns, ...basic.slice(4)];
   return [
     ...basic.slice(0, 3),
     { key: "billing_type", label: t("admin.groups.columns.billingType"), sortable: true },
@@ -4516,6 +4600,7 @@ const allColumns = computed<Column[]>(() => {
     { key: "is_exclusive", label: t("admin.groups.columns.type"), sortable: true },
     basic[3],
     { key: "capacity", label: t("admin.groups.columns.capacity"), sortable: false },
+    ...workspaceColumns,
     { key: "usage", label: t("admin.groups.columns.usage"), sortable: false },
     ...basic.slice(4),
   ];
@@ -4599,7 +4684,7 @@ const saveColumnsToStorage = () => {
 
 const isColumnVisible = (key: string) => !hiddenColumns.has(key);
 const hasVisibleUsageSummaryConsumer = computed(
-  () => !authStore.isSimpleMode && (isColumnVisible("usage") || isColumnVisible("billing_type")),
+  () => !authStore.isSimpleMode && (isColumnVisible("usage") || (!props.groupWorkspace && isColumnVisible("billing_type"))),
 );
 const hasVisibleCapacityColumn = computed(() => !authStore.isSimpleMode && isColumnVisible("capacity"));
 
@@ -4814,6 +4899,61 @@ const copyAccountsGroupOptionsForEdit = computed(() => {
 });
 
 const groups = ref<AdminGroup[]>([]);
+const workspaceWindows = ref<Record<number, GroupWorkspaceWindowSummary>>({});
+const workspaceWindowsLoading = ref(false);
+const workspaceWindowsError = ref("");
+const workspaceAccountWindows = ref<GroupWorkspaceWindowAccount[]>([]);
+const workspaceDetailsLoading = ref(false);
+const workspaceDetailsError = ref("");
+const expandedWorkspaceGroup = ref<number>();
+const hasWorkspaceWindows = computed(() => props.groupWorkspace && isColumnVisible("workspace_windows"));
+const hasWorkspaceWindowData = computed(() => props.groupWorkspace && (hasWorkspaceWindows.value || isColumnVisible("workspace_quota")));
+const expandedWorkspaceRows = computed(() => hasWorkspaceWindows.value && expandedWorkspaceGroup.value != null
+  ? [expandedWorkspaceGroup.value]
+  : []);
+
+function toggleWorkspaceRows(id: number) {
+  expandedWorkspaceGroup.value = expandedWorkspaceGroup.value === id ? undefined : id;
+}
+
+watch([groups, hasWorkspaceWindowData], async ([rows, enabled], _, onCleanup) => {
+  const controller = new AbortController();
+  onCleanup(() => controller.abort());
+  workspaceWindows.value = {};
+  workspaceWindowsError.value = "";
+  workspaceWindowsLoading.value = Boolean(enabled && rows.length);
+  if (!enabled || !rows.length) return;
+  try {
+    const windows = await adminAPI.groups.getWorkspaceWindows(rows.map(row => row.id), false, controller.signal);
+    if (!controller.signal.aborted) workspaceWindows.value = windows;
+  } catch {
+    if (!controller.signal.aborted) workspaceWindowsError.value = t("workspace.windowLoadFailed");
+  } finally {
+    if (!controller.signal.aborted) workspaceWindowsLoading.value = false;
+  }
+});
+
+watch([expandedWorkspaceGroup, groups, hasWorkspaceWindows], async ([id, rows, enabled], _, onCleanup) => {
+  const controller = new AbortController();
+  onCleanup(() => controller.abort());
+  workspaceAccountWindows.value = [];
+  workspaceDetailsError.value = "";
+  const visible = Boolean(enabled && id != null && rows.some(row => row.id === id));
+  workspaceDetailsLoading.value = visible;
+  if (!visible || id == null) return;
+  try {
+    const result = await adminAPI.groups.getWorkspaceWindows([id], true, controller.signal);
+    if (!controller.signal.aborted) {
+      workspaceAccountWindows.value = result[id]?.accounts ?? [];
+      if (result[id]) workspaceWindows.value[id] = result[id];
+    }
+  } catch {
+    if (!controller.signal.aborted) workspaceDetailsError.value = t("workspace.windowLoadFailed");
+  } finally {
+    if (!controller.signal.aborted) workspaceDetailsLoading.value = false;
+  }
+});
+
 const loading = ref(false);
 type GroupUsageSummary = {
   today_cost: number;
@@ -5021,6 +5161,8 @@ const createForm = reactive({
   profit_min_margin_percent: 0,
   profit_safety_buffer_percent: 0,
   // Claude Code 客户端限制（仅 anthropic 平台使用）
+  claude_subagent_routing_enabled: false,
+  claude_code_version: "",
   claude_code_only: false,
   fallback_group_id: null as number | null,
   fallback_group_id_on_invalid_request: null as number | null,
@@ -5388,6 +5530,8 @@ const editForm = reactive({
   profit_min_margin_percent: 0,
   profit_safety_buffer_percent: 0,
   // Claude Code 客户端限制（仅 anthropic 平台使用）
+  claude_subagent_routing_enabled: false,
+  claude_code_version: "",
   claude_code_only: false,
   fallback_group_id: null as number | null,
   fallback_group_id_on_invalid_request: null as number | null,
@@ -5858,6 +6002,8 @@ const closeCreateModal = () => {
   createForm.profit_control_enabled = false;
   createForm.profit_min_margin_percent = 0;
   createForm.profit_safety_buffer_percent = 0;
+  createForm.claude_subagent_routing_enabled = false;
+  createForm.claude_code_version = "";
   createForm.claude_code_only = false;
   createForm.fallback_group_id = null;
   createForm.fallback_group_id_on_invalid_request = null;
@@ -5966,6 +6112,8 @@ const handleCreateGroup = async () => {
     // 构建请求数据，包含模型路由配置
     const requestData = {
       ...createGroupForm,
+      claude_subagent_routing_enabled: createForm.platform === "anthropic" && createForm.claude_subagent_routing_enabled,
+      claude_code_version: createForm.platform === "anthropic" ? createForm.claude_code_version : "",
       force_openai_fast: normalizeGroupOpenAIFast(
         createForm.platform,
         createForm.force_openai_fast,
@@ -6076,6 +6224,8 @@ const handleCreateGroup = async () => {
           name: createForm.name,
           description: createForm.description,
           i18n: createForm.i18n,
+          claude_subagent_routing_enabled: requestData.claude_subagent_routing_enabled,
+          claude_code_version: requestData.claude_code_version,
           platform: createForm.platform,
         }
       : requestData;
@@ -6157,6 +6307,8 @@ const handleEdit = async (group: AdminGroup) => {
   editForm.profit_safety_buffer_percent = decimalToPercent(
     group.profit_safety_buffer ?? 0,
   );
+  editForm.claude_subagent_routing_enabled = group.claude_subagent_routing_enabled ?? false;
+  editForm.claude_code_version = group.claude_code_version ?? "";
   editForm.claude_code_only = group.claude_code_only || false;
   editForm.fallback_group_id = group.fallback_group_id;
   editForm.fallback_group_id_on_invalid_request =
@@ -6310,6 +6462,8 @@ const handleUpdateGroup = async () => {
     // 转换 fallback_group_id: null -> 0 (后端使用 0 表示清除)
     const payload = {
       ...editForm,
+      claude_subagent_routing_enabled: editForm.platform === "anthropic" && editForm.claude_subagent_routing_enabled,
+      claude_code_version: editForm.platform === "anthropic" ? editForm.claude_code_version : "",
       force_openai_fast: normalizeGroupOpenAIFast(
         editForm.platform,
         editForm.force_openai_fast,
@@ -6435,6 +6589,8 @@ const handleUpdateGroup = async () => {
           name: editForm.name,
           description: editForm.description,
           i18n: editForm.i18n,
+          claude_subagent_routing_enabled: payload.claude_subagent_routing_enabled,
+          claude_code_version: payload.claude_code_version,
         }
       : payload;
     await adminAPI.groups.update(editingGroup.value.id, requestData);

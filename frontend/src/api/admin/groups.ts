@@ -13,8 +13,50 @@ import type {
   CompositeRouteDecision,
   CreateGroupRequest,
   UpdateGroupRequest,
-  PaginatedResponse
+  PaginatedResponse,
+  UsageProgress
 } from '@/types'
+
+export interface GroupWorkspaceWindowAccount {
+  id: number
+  name: string
+  platform: string
+  type: string
+  status: string
+  schedulable: boolean
+  rate_limited: boolean
+  five_hour: UsageProgress | null
+  seven_day: UsageProgress | null
+}
+
+export interface GroupWorkspaceWindow {
+  remaining: number | null
+  used?: number | null
+  sampled: number
+}
+
+export function groupWorkspaceWindowUsed(window: GroupWorkspaceWindow): number | null {
+  if (window.used !== undefined) return window.used
+  return window.remaining == null ? null : 100 - window.remaining
+}
+
+export interface GroupWorkspaceWindowSummary {
+  group_id: number
+  tracked: number
+  pending: number
+  five_hour: GroupWorkspaceWindow
+  seven_day: GroupWorkspaceWindow
+  quota_remaining: number
+  quota_limit: number
+  accounts?: GroupWorkspaceWindowAccount[]
+}
+
+export async function getWorkspaceWindows(ids: number[], details: boolean, signal?: AbortSignal) {
+  const { data } = await apiClient.post<Record<number, GroupWorkspaceWindowSummary>>(
+    '/admin/groups/workspace-windows', { group_ids: ids, details }, { signal },
+  )
+  return data
+}
 
 export interface LiveCapability {
   supported: boolean
@@ -84,6 +126,20 @@ export async function getAllIncludingInactive(): Promise<AdminGroup[]> {
  */
 export async function getByPlatform(platform: GroupPlatform): Promise<AdminGroup[]> {
   return getAll(platform)
+}
+
+export interface ClaudeCodeVersionObservation {
+  version: string
+  first_seen: string
+  last_seen: string
+  sample_day: string
+  sample_count: number
+  key_count: number
+}
+
+export async function getClaudeCodeVersions(): Promise<ClaudeCodeVersionObservation[]> {
+  const { data } = await apiClient.get<ClaudeCodeVersionObservation[]>('/admin/groups/claude-code-versions')
+  return data
 }
 
 /** 获取当前 Sub2API 服务端的 Live 运行环境能力。 */
@@ -476,8 +532,10 @@ export const groupsAPI = {
   getByPlatform,
   getAllIncludingInactive,
   getLiveCapability,
+  getClaudeCodeVersions,
   getById,
   getModelAllowlistCandidates,
+  getWorkspaceWindows,
   create,
   duplicate,
   update,

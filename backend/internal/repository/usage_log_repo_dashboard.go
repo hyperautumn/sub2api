@@ -411,9 +411,10 @@ func (r *usageLogRepository) GetUserDashboardStats(ctx context.Context, userID i
 			COALESCE(SUM(cache_creation_tokens), 0) as total_cache_creation_tokens,
 			COALESCE(SUM(cache_read_tokens), 0) as total_cache_read_tokens,
 			COALESCE(SUM(total_cost), 0) as total_cost,
-			COALESCE(SUM(actual_cost), 0) as total_actual_cost,
+			COALESCE(SUM(COALESCE(workspace.cost, usage_logs.actual_cost)), 0) as total_actual_cost,
 			COALESCE(AVG(duration_ms), 0) as avg_duration_ms
 		FROM usage_logs
+		LEFT JOIN customer_workspace_charges workspace USING (api_key_id, request_id)
 		WHERE user_id = $1
 	`
 	if err := scanSingleRow(
@@ -443,8 +444,9 @@ func (r *usageLogRepository) GetUserDashboardStats(ctx context.Context, userID i
 			COALESCE(SUM(cache_creation_tokens), 0) as today_cache_creation_tokens,
 			COALESCE(SUM(cache_read_tokens), 0) as today_cache_read_tokens,
 			COALESCE(SUM(total_cost), 0) as today_cost,
-			COALESCE(SUM(actual_cost), 0) as today_actual_cost
+			COALESCE(SUM(COALESCE(workspace.cost, usage_logs.actual_cost)), 0) as today_actual_cost
 		FROM usage_logs
+		LEFT JOIN customer_workspace_charges workspace USING (api_key_id, request_id)
 		WHERE user_id = $1 AND created_at >= $2
 	`
 	if err := scanSingleRow(

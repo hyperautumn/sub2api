@@ -74,6 +74,19 @@ func (c *apiKeyCache) IncrementCreateCount(ctx context.Context, userID int64, wi
 	return incr.Val(), nil
 }
 
+var reserveAPIKeyCreates = redis.NewScript(`
+	local current = tonumber(redis.call('GET', KEYS[1]) or '0')
+	local requested = tonumber(ARGV[1])
+	if current + requested > tonumber(ARGV[2]) then return 0 end
+	redis.call('INCRBY', KEYS[1], requested)
+	if redis.call('PTTL', KEYS[1]) < 0 then redis.call('PEXPIRE', KEYS[1], ARGV[3]) end
+	return 1
+`)
+
+func (c *apiKeyCache) ReserveAPIKeyCreates(ctx context.Context, userID int64, window time.Duration, amount, limit int) (bool, error) {
+	return reserveAPIKeyCreates.Run(ctx, c.rdb, []string{apiKeyCreateCountKey(userID)}, amount, limit, window.Milliseconds()).Bool()
+}
+
 func (c *apiKeyCache) IncrementDailyUsage(ctx context.Context, apiKey string) error {
 	return c.rdb.Incr(ctx, apiKey).Err()
 }

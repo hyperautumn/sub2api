@@ -8,7 +8,10 @@ import batchImage from './batchImage'
 import admin from './admin'
 import misc from './misc'
 
+import workspace from './workspace'
+
 export default {
+  workspace,
   adminAccessKeys,
   mcp,
   ...landing,

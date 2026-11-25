@@ -9,6 +9,7 @@ import (
 // API Key status constants
 const (
 	StatusAPIKeyActive         = "active"
+	StatusAPIKeyInactive       = "inactive"
 	StatusAPIKeyDisabled       = "disabled"
 	StatusAPIKeyQuotaExhausted = "quota_exhausted"
 	StatusAPIKeyExpired        = "expired"

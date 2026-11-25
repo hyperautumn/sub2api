@@ -102,6 +102,10 @@ const (
 	FieldLongContextPricingEnabled = "long_context_pricing_enabled"
 	// FieldModelPricing holds the string denoting the model_pricing field in the database.
 	FieldModelPricing = "model_pricing"
+	// FieldClaudeSubagentRoutingEnabled holds the string denoting the claude_subagent_routing_enabled field in the database.
+	FieldClaudeSubagentRoutingEnabled = "claude_subagent_routing_enabled"
+	// FieldClaudeCodeVersion holds the string denoting the claude_code_version field in the database.
+	FieldClaudeCodeVersion = "claude_code_version"
 	// FieldClaudeCodeOnly holds the string denoting the claude_code_only field in the database.
 	FieldClaudeCodeOnly = "claude_code_only"
 	// FieldFallbackGroupID holds the string denoting the fallback_group_id field in the database.
@@ -270,6 +274,8 @@ var Columns = []string{
 	FieldAudioSttPricePerHour,
 	FieldLongContextPricingEnabled,
 	FieldModelPricing,
+	FieldClaudeSubagentRoutingEnabled,
+	FieldClaudeCodeVersion,
 	FieldClaudeCodeOnly,
 	FieldFallbackGroupID,
 	FieldFallbackGroupIDOnInvalidRequest,
@@ -394,6 +400,12 @@ var (
 	AudioSttPricePerHourValidator func(float64) error
 	// DefaultLongContextPricingEnabled holds the default value on creation for the "long_context_pricing_enabled" field.
 	DefaultLongContextPricingEnabled bool
+	// DefaultClaudeSubagentRoutingEnabled holds the default value on creation for the "claude_subagent_routing_enabled" field.
+	DefaultClaudeSubagentRoutingEnabled bool
+	// DefaultClaudeCodeVersion holds the default value on creation for the "claude_code_version" field.
+	DefaultClaudeCodeVersion string
+	// ClaudeCodeVersionValidator is a validator for the "claude_code_version" field. It is called by the builders before save.
+	ClaudeCodeVersionValidator func(string) error
 	// DefaultClaudeCodeOnly holds the default value on creation for the "claude_code_only" field.
 	DefaultClaudeCodeOnly bool
 	// DefaultModelRoutingEnabled holds the default value on creation for the "model_routing_enabled" field.
@@ -652,6 +664,16 @@ func ByAudioSttPricePerHour(opts ...sql.OrderTermOption) OrderOption {
 // ByLongContextPricingEnabled orders the results by the long_context_pricing_enabled field.
 func ByLongContextPricingEnabled(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldLongContextPricingEnabled, opts...).ToFunc()
+}
+
+// ByClaudeSubagentRoutingEnabled orders the results by the claude_subagent_routing_enabled field.
+func ByClaudeSubagentRoutingEnabled(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldClaudeSubagentRoutingEnabled, opts...).ToFunc()
+}
+
+// ByClaudeCodeVersion orders the results by the claude_code_version field.
+func ByClaudeCodeVersion(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldClaudeCodeVersion, opts...).ToFunc()
 }
 
 // ByClaudeCodeOnly orders the results by the claude_code_only field.

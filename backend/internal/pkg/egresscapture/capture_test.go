@@ -102,3 +102,51 @@ func TestSSEWithNoCanonicalContentTypeDisplaysEventsAndTerminalStatus(t *testing
 		t.Fatalf("SSE was not decoded as a complete logical response: %#v", value)
 	}
 }
+
+func TestAllKeysKeepFullBodiesAndRedactTransportCredentials(t *testing.T) {
+	r := &recorder{allKeys: true, slots: make(chan struct{}, 4), done: make(chan *Attempt, 4)}
+	previous := active.Swap(r)
+	t.Cleanup(func() { active.Store(previous) })
+	ctx := context.WithValue(context.Background(), ctxkey.RequestID, "gateway-request")
+	body := strings.Repeat("A", inlineBodyBytes+33)
+	for _, keyID := range []int64{4, 81} {
+		req, err := http.NewRequestWithContext(ctx, "POST", "https://user:private@example.test/v1/messages?key=secret", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer confidential")
+		authenticated := WithVerifiedKey(req, keyID)
+		_, attempt := StartHTTP(authenticated, 2)
+		if attempt == nil || attempt.apiKeyID != keyID {
+			t.Fatalf("attempt did not retain API key ID %d", keyID)
+		}
+		attempt.AttachHTTP(&http.Response{StatusCode: 200, Body: http.NoBody}, nil)
+		saved := <-r.done
+		got, size, complete := saved.request.snapshot(saved.requestSize)
+		if saved.request.file == nil || !complete || size != int64(len(body)) || string(got) != body {
+			t.Fatal("spooled request body did not remain complete")
+		}
+		if saved.requestHeader.Get("Authorization") != "[REDACTED]" || saved.endpoint != "https://example.test/v1/messages" {
+			t.Fatal("capture retained transport credentials")
+		}
+		if req.Header.Get("Authorization") != "Bearer confidential" || req.URL.RawQuery != "key=secret" {
+			t.Fatal("upstream request was modified")
+		}
+		saved.request.release()
+		if r.buffered.Load() != 0 {
+			t.Fatal("capture did not release its spool budget")
+		}
+	}
+}
+
+func TestSpoolPressureRecordsIncompleteBody(t *testing.T) {
+	r := &recorder{}
+	r.buffered.Store(maxBufferedBytes)
+	got := &collected{owner: r}
+	got.add([]byte("body"))
+	got.markComplete()
+	result := got.describe(4, nil)
+	if result["format"] != "spool_capacity" || result["complete"] != false || result["bytes"] != int64(4) {
+		t.Fatalf("unexpected coverage: %#v", result)
+	}
+}

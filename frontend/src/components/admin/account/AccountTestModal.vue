@@ -397,6 +397,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'close'): void
+  (e: 'oauth-test-finished', accountId: number): void
 }>()
 
 const terminalRef = ref<HTMLElement | null>(null)
@@ -878,7 +879,8 @@ const startTest = async () => {
     }
 
     // Use the configured API base; EventSource does not support POST.
-    const url = buildApiUrl(`/admin/accounts/${props.account.id}/test`)
+    const { id, type } = props.account
+    const url = buildApiUrl(`/admin/accounts/${id}/test`)
 
     // Use fetch with streaming for SSE since EventSource doesn't support POST
     const response = await fetch(url, {
@@ -926,6 +928,7 @@ const startTest = async () => {
         }
       }
     }
+    if (type === 'oauth' || type === 'setup-token') emit('oauth-test-finished', id)
   } catch (error: unknown) {
     if (error instanceof DOMException && error.name === 'AbortError') {
       status.value = 'idle'

@@ -47,6 +47,9 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 	usage := &ClaudeUsage{}
 	var firstTokenMs *int
 	clientDisconnected := false
+	routed := ctx.Value(haikuForwardKey{}) == true
+	terminal := false
+	observer := upstreamResponseModelObserverFromContext(c)
 
 	// Bedrock EventStream 使用 application/vnd.amazon.eventstream 二进制格式。
 	// 每个帧结构：total_length(4) + headers_length(4) + prelude_crc(4) + headers + payload + message_crc(4)
@@ -116,6 +119,9 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 				queueBudget.release(len(ev.payload))
 			}
 			if !ok {
+				if routed && !terminal && !clientDisconnected {
+					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, io.ErrUnexpectedEOF
+				}
 				if !clientDisconnected {
 					flusher.Flush()
 				}
@@ -144,6 +150,9 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 
 			// 转换 Bedrock 特有的 amazon-bedrock-invocationMetrics 为标准 Anthropic usage 格式
 			// 同时移除该字段避免透传给客户端
+			if observer != nil {
+				observer.ObserveAnthropic(sseData)
+			}
 			sseData = transformBedrockInvocationMetrics(sseData)
 
 			// 解析 SSE 事件数据提取 usage
@@ -151,6 +160,9 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 
 			// 确定 SSE event type
 			eventType := gjson.GetBytes(sseData, "type").String()
+			if routed && eventType == "message_stop" {
+				terminal = true
+			}
 
 			// 写入标准 SSE 格式
 			if !clientDisconnected {

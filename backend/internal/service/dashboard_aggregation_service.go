@@ -59,6 +59,7 @@ type DashboardAggregationService struct {
 	cfg                  config.DashboardAggregationConfig
 	settingRepo          SettingRepository
 	running              int32
+	lastClaudeSampleDay  atomic.Int64
 	lastRetentionCleanup atomic.Value // time.Time
 
 	lockCache  LeaderLockCache
@@ -96,6 +97,7 @@ func (s *DashboardAggregationService) Start() {
 	if s == nil || s.repo == nil || s.timingWheel == nil {
 		return
 	}
+	s.timingWheel.ScheduleRecurring("claude:version-sample", time.Minute, s.runClaudeCodeSample)
 	if !s.cfg.Enabled {
 		logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] 聚合作业已禁用")
 		// Explicit runtime retention remains available without dashboard aggregation.

@@ -136,11 +136,13 @@ func (h *GroupHandler) rejectUnsupportedSimpleModeOperation(c *gin.Context, oper
 }
 
 type simpleModeGroupResponse struct {
-	ID          int64  `json:"id"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Platform    string `json:"platform"`
-	Status      string `json:"status"`
+	ClaudeSubagentRoutingEnabled bool   `json:"claude_subagent_routing_enabled,omitempty"`
+	ClaudeCodeVersion            string `json:"claude_code_version,omitempty"`
+	ID                           int64  `json:"id"`
+	Name                         string `json:"name"`
+	Description                  string `json:"description"`
+	Platform                     string `json:"platform"`
+	Status                       string `json:"status"`
 
 	I18n service.GroupI18n `json:"i18n,omitempty"`
 
@@ -157,6 +159,7 @@ func groupForSimpleMode(group *service.Group) *simpleModeGroupResponse {
 		return nil
 	}
 	return &simpleModeGroupResponse{
+		ClaudeSubagentRoutingEnabled: group.ClaudeSubagentRoutingEnabled, ClaudeCodeVersion: group.ClaudeCodeVersion,
 		ID: group.ID, Name: group.Name, Description: group.Description, Platform: group.Platform,
 		Status:             group.Status,
 		I18n:               group.I18n,
@@ -171,6 +174,8 @@ func sanitizeCreateGroupRequestForSimpleMode(req *CreateGroupRequest) {
 		return
 	}
 	allowed := CreateGroupRequest{Name: req.Name, Description: req.Description, I18n: req.I18n, Platform: req.Platform}
+	allowed.ClaudeSubagentRoutingEnabled = req.ClaudeSubagentRoutingEnabled
+	allowed.ClaudeCodeVersion = req.ClaudeCodeVersion
 	allowed.RateMultiplier = 1
 	allowed.SubscriptionType = service.SubscriptionTypeStandard
 	*req = allowed
@@ -180,7 +185,7 @@ func sanitizeUpdateGroupRequestForSimpleMode(req *UpdateGroupRequest) {
 	if req == nil {
 		return
 	}
-	*req = UpdateGroupRequest{Name: req.Name, Description: req.Description, I18n: req.I18n}
+	*req = UpdateGroupRequest{Name: req.Name, Description: req.Description, I18n: req.I18n, ClaudeSubagentRoutingEnabled: req.ClaudeSubagentRoutingEnabled, ClaudeCodeVersion: req.ClaudeCodeVersion}
 }
 
 // CreateGroupRequest represents create group request
@@ -226,6 +231,8 @@ type CreateGroupRequest struct {
 	AudioRealtimePricePerMin        *float64                      `json:"audio_realtime_price_per_min"`
 	AudioTtsPricePerMillionChars    *float64                      `json:"audio_tts_price_per_million_chars"`
 	AudioSttPricePerHour            *float64                      `json:"audio_stt_price_per_hour"`
+	ClaudeSubagentRoutingEnabled    bool                          `json:"claude_subagent_routing_enabled"`
+	ClaudeCodeVersion               string                        `json:"claude_code_version"`
 	ClaudeCodeOnly                  bool                          `json:"claude_code_only"`
 	FallbackGroupID                 *int64                        `json:"fallback_group_id"`
 	FallbackGroupIDOnInvalidRequest *int64                        `json:"fallback_group_id_on_invalid_request"`
@@ -303,6 +310,8 @@ type UpdateGroupRequest struct {
 	AudioRealtimePricePerMin        *float64                      `json:"audio_realtime_price_per_min"`
 	AudioTtsPricePerMillionChars    *float64                      `json:"audio_tts_price_per_million_chars"`
 	AudioSttPricePerHour            *float64                      `json:"audio_stt_price_per_hour"`
+	ClaudeSubagentRoutingEnabled    *bool                         `json:"claude_subagent_routing_enabled"`
+	ClaudeCodeVersion               *string                       `json:"claude_code_version"`
 	ClaudeCodeOnly                  *bool                         `json:"claude_code_only"`
 	FallbackGroupID                 *int64                        `json:"fallback_group_id"`
 	FallbackGroupIDOnInvalidRequest *int64                        `json:"fallback_group_id_on_invalid_request"`
@@ -709,6 +718,8 @@ func (h *GroupHandler) Create(c *gin.Context) {
 		AudioRealtimePricePerMin:        req.AudioRealtimePricePerMin,
 		AudioTTSPricePerMillionChars:    req.AudioTtsPricePerMillionChars,
 		AudioSTTPricePerHour:            req.AudioSttPricePerHour,
+		ClaudeSubagentRoutingEnabled:    req.ClaudeSubagentRoutingEnabled,
+		ClaudeCodeVersion:               req.ClaudeCodeVersion,
 		ClaudeCodeOnly:                  req.ClaudeCodeOnly,
 		FallbackGroupID:                 req.FallbackGroupID,
 		FallbackGroupIDOnInvalidRequest: req.FallbackGroupIDOnInvalidRequest,
@@ -857,6 +868,8 @@ func (h *GroupHandler) Update(c *gin.Context) {
 		AudioRealtimePricePerMin:        req.AudioRealtimePricePerMin,
 		AudioTTSPricePerMillionChars:    req.AudioTtsPricePerMillionChars,
 		AudioSTTPricePerHour:            req.AudioSttPricePerHour,
+		ClaudeSubagentRoutingEnabled:    req.ClaudeSubagentRoutingEnabled,
+		ClaudeCodeVersion:               req.ClaudeCodeVersion,
 		ClaudeCodeOnly:                  req.ClaudeCodeOnly,
 		FallbackGroupID:                 req.FallbackGroupID,
 		FallbackGroupIDOnInvalidRequest: req.FallbackGroupIDOnInvalidRequest,
@@ -968,6 +981,15 @@ func (h *GroupHandler) GetCapacitySummary(c *gin.Context) {
 		return
 	}
 	response.Success(c, results)
+}
+
+func (h *GroupHandler) ListClaudeCodeVersions(c *gin.Context) {
+	versions, err := h.adminService.ListClaudeCodeVersions(c.Request.Context())
+	if err != nil {
+		response.Error(c, 500, "Failed to list observed Claude Code versions")
+		return
+	}
+	response.Success(c, versions)
 }
 
 // GetGroupAPIKeys handles getting API keys in a group

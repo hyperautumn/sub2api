@@ -1,7 +1,17 @@
 <template>
   <div class="flex items-center gap-2">
     <!-- Rate Limit Display (429) - Two-line layout -->
-    <div v-if="isRateLimited" class="flex flex-col items-center gap-1">
+    <button
+      v-if="oauthIssue"
+      type="button"
+      class="badge badge-danger cursor-pointer text-xs"
+      :title="t('admin.accounts.reAuthorize')"
+      :aria-label="t(oauthIssue) + ' · ' + t('admin.accounts.reAuthorize')"
+      @click="emit('reauth', account)"
+    >
+      {{ t(oauthIssue) }}
+    </button>
+    <div v-else-if="isRateLimited" class="flex flex-col items-center gap-1">
       <span class="badge text-xs badge-warning">{{ t('admin.accounts.status.rateLimited') }}</span>
       <span class="text-[11px] text-gray-400 dark:text-gray-500">{{ rateLimitResumeText }}</span>
     </div>
@@ -33,7 +43,7 @@
     </template>
 
     <!-- Error Info Indicator -->
-    <div v-if="hasError && account.error_message" class="group/error relative">
+    <div v-if="!oauthIssue && hasError && account.error_message" class="group/error relative">
       <svg
         class="h-4 w-4 cursor-help text-red-500 transition-colors hover:text-red-600 dark:text-red-400 dark:hover:text-red-300"
         fill="none"
@@ -62,7 +72,7 @@
     </div>
 
     <!-- Rate Limit Indicator (429) -->
-    <div v-if="isRateLimited" class="group relative">
+    <div v-if="!oauthIssue && isRateLimited" class="group relative">
       <span
         class="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"
       >
@@ -173,6 +183,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'show-temp-unsched', account: Account): void
+  (e: 'reauth', account: Account): void
 }>()
 
 // Computed: is rate limited (429)
@@ -284,6 +295,27 @@ const isTempUnschedulable = computed(() => {
 // Computed: has error status
 const hasError = computed(() => {
   return props.account.status === 'error'
+})
+
+const oauthIssue = computed(() => {
+  const account = props.account
+  if ((account.type !== 'oauth' && account.type !== 'setup-token') || account.parent_account_id != null) return
+
+  const error = hasError.value ? account.error_message ?? '' : ''
+  const cooldown = account.temp_unschedulable_until
+  const cooldownReason = cooldown && (!account.last_used_at || Date.parse(account.last_used_at) <= Date.parse(cooldown))
+    ? account.temp_unschedulable_reason ?? ''
+    : ''
+  const unauthorized = /^(?:oauth 401\b|(?:authentication failed|unauthorized) \(401\):)/i
+  const revoked = /\b(?:access token (?:has been |was |is )?revoked|token_revoked|token_invalidated)\b/i
+  if (/^token revoked \(401\):/i.test(error) ||
+      [error, cooldownReason].some(reason => unauthorized.test(reason) && revoked.test(reason))) {
+    return 'admin.accounts.status.oauthRevoked'
+  }
+  if (/^token refresh failed.*\binvalid_grant\b/i.test(error)) {
+    return 'admin.accounts.status.oauthReauthRequired'
+  }
+  if (unauthorized.test(error) || unauthorized.test(cooldownReason)) return 'admin.accounts.status.oauthAuthFailed'
 })
 
 const isQuotaExceeded = computed(() => {

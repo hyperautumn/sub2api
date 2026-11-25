@@ -202,6 +202,7 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 				group.FieldAudioSttPricePerHour,
 				group.FieldLongContextPricingEnabled,
 				group.FieldModelPricing,
+				group.FieldClaudeSubagentRoutingEnabled,
 				group.FieldClaudeCodeOnly,
 				group.FieldFallbackGroupID,
 				group.FieldFallbackGroupIDOnInvalidRequest,
@@ -261,6 +262,9 @@ func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey, fiel
 	builder := client.APIKey.Update().
 		Where(apikey.IDEQ(key.ID), apikey.DeletedAtIsNil()).
 		SetUpdatedAt(now)
+	if fields.RequireBoundGroup {
+		builder.Where(apikey.GroupIDNotNil())
+	}
 	if fields.Name {
 		builder.SetName(key.Name)
 	}
@@ -1017,6 +1021,8 @@ func groupEntityToService(g *dbent.Group) *service.Group {
 		LongContextPricingEnabled:       g.LongContextPricingEnabled,
 		ModelPricing:                    modelPricing,
 		DefaultValidityDays:             g.DefaultValidityDays,
+		ClaudeSubagentRoutingEnabled:    g.ClaudeSubagentRoutingEnabled,
+		ClaudeCodeVersion:               g.ClaudeCodeVersion,
 		ClaudeCodeOnly:                  g.ClaudeCodeOnly,
 		FallbackGroupID:                 g.FallbackGroupID,
 		FallbackGroupIDOnInvalidRequest: g.FallbackGroupIDOnInvalidRequest,

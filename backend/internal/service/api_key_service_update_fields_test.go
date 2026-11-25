@@ -131,3 +131,41 @@ func TestUpdateQuotaUsed_ExhaustedMarkOnlyDeclaresStatus(t *testing.T) {
 	require.NoError(t, svc.UpdateQuotaUsed(context.Background(), 1, 5))
 	require.Equal(t, []APIKeyUpdateFields{{Status: true}}, repo.updateFields)
 }
+
+func TestManagedAPIKeyDetachClearsGroupAndDisablesKey(t *testing.T) {
+	group := int64(3)
+	svc, repo := newUpdateFieldsAPIKeyService(&APIKey{
+		ID: 1, UserID: 7, Key: "test-key", Status: StatusActive, GroupID: &group,
+		QuotaUsed: 5, Usage5h: 2,
+	})
+
+	result, err := svc.Update(context.Background(), 1, 7, UpdateAPIKeyRequest{ClearGroup: true})
+	require.NoError(t, err)
+	require.Nil(t, result.GroupID)
+	require.Equal(t, StatusAPIKeyInactive, result.Status)
+	require.Equal(t, 5.0, result.QuotaUsed)
+	require.Equal(t, 2.0, result.Usage5h)
+	require.Equal(t, []APIKeyUpdateFields{{GroupID: true, Status: true}}, repo.updateFields)
+
+	_, err = svc.Update(context.Background(), 1, 77, UpdateAPIKeyRequest{ClearGroup: true})
+	require.ErrorIs(t, err, ErrInsufficientPerms)
+	require.Len(t, repo.updateFields, 1)
+}
+
+func TestManagedAPIKeyEnableRequiresPersistedGroup(t *testing.T) {
+	active := StatusActive
+	svc, repo := newUpdateFieldsAPIKeyService(&APIKey{
+		ID: 1, UserID: 7, Key: "test-key", Status: StatusAPIKeyInactive,
+	})
+	enable := UpdateAPIKeyRequest{Status: &active, RequireBoundGroup: true}
+
+	_, err := svc.Update(context.Background(), 1, 7, enable)
+	require.ErrorIs(t, err, ErrGroupNotAllowed)
+	require.Empty(t, repo.updateFields)
+
+	group := int64(3)
+	repo.key.GroupID = &group
+	_, err = svc.Update(context.Background(), 1, 7, enable)
+	require.NoError(t, err)
+	require.Equal(t, []APIKeyUpdateFields{{Status: true, RequireBoundGroup: true}}, repo.updateFields)
+}

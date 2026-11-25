@@ -497,9 +497,10 @@ func (r *usageLogRepository) GetBatchUserUsageStats(ctx context.Context, userIDs
 		SELECT
 			ul.user_id,
 			` + usageLogEffectivePlatformExpr + ` as platform,
-			COALESCE(SUM(ul.actual_cost) FILTER (WHERE ul.created_at >= $2 AND ul.created_at < $3), 0) as total_cost,
-			COALESCE(SUM(ul.actual_cost) FILTER (WHERE ul.created_at >= $4), 0) as today_cost
+			COALESCE(SUM(COALESCE(workspace.cost, ul.actual_cost)) FILTER (WHERE ul.created_at >= $2 AND ul.created_at < $3), 0) as total_cost,
+			COALESCE(SUM(COALESCE(workspace.cost, ul.actual_cost)) FILTER (WHERE ul.created_at >= $4), 0) as today_cost
 		FROM usage_logs ul
+		LEFT JOIN customer_workspace_charges workspace USING (api_key_id, request_id)
 		LEFT JOIN groups g ON g.id = ul.group_id
 		LEFT JOIN accounts a ON a.id = ul.account_id
 		WHERE ul.user_id = ANY($1)
@@ -695,6 +696,10 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 		args = append(args, *filters.EndTime)
 	}
 
+	charge := "actual_cost"
+	if filters.UserID > 0 && filters.AccountID == 0 && filters.GroupID == 0 {
+		charge = "COALESCE((SELECT c.cost FROM customer_workspace_charges c WHERE c.api_key_id=usage_logs.api_key_id AND c.request_id=usage_logs.request_id), actual_cost)"
+	}
 	query := fmt.Sprintf(`
 		WITH scoped AS (
 			SELECT
@@ -705,7 +710,7 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 				cache_creation_tokens,
 				cache_read_tokens,
 				total_cost,
-				actual_cost,
+				%s AS actual_cost,
 				COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1) AS account_cost,
 				duration_ms
 			FROM usage_logs
@@ -732,7 +737,7 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 			(upstream_endpoint),
 			(inbound_endpoint, upstream_endpoint)
 		)
-	`, buildWhere(conditions))
+	`, charge, buildWhere(conditions))
 
 	stats := &UsageStats{}
 	var totalAccountCost float64

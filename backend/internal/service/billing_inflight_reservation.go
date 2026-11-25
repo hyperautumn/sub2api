@@ -369,10 +369,14 @@ const (
 
 // InflightEstimateRequest 单请求估算输入。
 type InflightEstimateRequest struct {
-	Model     string
-	BodyBytes int
-	MaxTokens int
-	Kind      InflightEstimateKind
+	HaikuPricing         *HaikuAttemptPricing // Price card of the selected upstream attempt, when routing a subagent.
+	Model                string
+	WorkspaceModel       string // Resolved protocol alias used by customer quota and billing policies.
+	WorkspacePayload     []byte
+	WorkspaceContentType string
+	BodyBytes            int
+	MaxTokens            int
+	Kind                 InflightEstimateKind
 	// Units 按次/按张数量（<=0 视为 1）。
 	Units int
 	// SearchCalls 叠加的搜索次数（按分组 search_price_per_1k 计）。
@@ -648,6 +652,19 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 		// 免费分组：不计费，也无需预留。
 		return 0, true
 	}
+	if req.HaikuPricing != nil {
+		// This attempt already has an exact price. Both zero-price cards and free groups are valid.
+		inputTokens, outputTokens := tokenCounts(inflightReservationCfg(d.cfg), req.BodyBytes, req.MaxTokens)
+		cost, err := req.HaikuPricing.tokenCost(ctx, d.billing, apiKey.Group, UsageTokens{InputTokens: inputTokens, OutputTokens: outputTokens}, textRate, GatewayTokenRequestPricingAtFromContext(ctx), "", "")
+		if err != nil {
+			return 0, false
+		}
+		amount := cost.ActualCost
+		if req.SearchCalls > 0 {
+			amount += d.billing.CalculateSearchCost(req.SearchCalls, groupSearchPricePer1kFromAPIKey(apiKey), textRate).ActualCost
+		}
+		return amount, true
+	}
 	primary, fallbacks, upstreamInput := inflightBillingModelCandidates(ctx, d, apiKey, req.Model)
 	bestOf := func(models []string) float64 {
 		best := 0.0
@@ -773,4 +790,20 @@ func (s *OpenAIGatewayService) EstimateInflightReservation(ctx context.Context, 
 		return 0, false
 	}
 	return s.inflightEstimateDeps().estimate(ctx, apiKey, req)
+}
+
+func customerWorkspaceBillingModel(ctx context.Context, deps inflightEstimateDeps, apiKey *APIKey, model string) string {
+	if routed, ok := ResolvedUpstreamModelFromContext(ctx); ok {
+		model = routed
+	}
+	models, _, _ := inflightBillingModelCandidates(ctx, deps, apiKey, model)
+	return CustomerWorkspaceModel(models[0])
+}
+
+func (s *GatewayService) CustomerWorkspaceBillingModel(ctx context.Context, apiKey *APIKey, model string) string {
+	return customerWorkspaceBillingModel(ctx, s.inflightEstimateDeps(), apiKey, model)
+}
+
+func (s *OpenAIGatewayService) CustomerWorkspaceBillingModel(ctx context.Context, apiKey *APIKey, model string) string {
+	return customerWorkspaceBillingModel(ctx, s.inflightEstimateDeps(), apiKey, NormalizeOpenAICompatRequestedModel(model))
 }

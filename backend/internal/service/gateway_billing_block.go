@@ -47,8 +47,14 @@ func computeClaudeCodeFingerprint(body []byte, version string) string {
 	// Decode after joining: sampled halves can form a new surrogate pair.
 	// Unpaired halves become U+FFFD, matching JS UTF-8 encoding for the hash.
 	sample := string(utf16.Decode(chars))
+	return computeBillingVersionSuffix(sample, version)
+}
+
+func computeBillingVersionSuffix(sample, version string) string {
 	sum := sha256.Sum256([]byte(fingerprintSalt + sample + version))
-	return hex.EncodeToString(sum[:])[:3]
+	var encoded [4]byte
+	hex.Encode(encoded[:], sum[:2])
+	return string(encoded[:3])
 }
 
 // extractFirstUserText 提取 messages 中第一条 user 消息的首段 text 内容。

@@ -282,7 +282,7 @@
           selectable
           :selected-keys="selectedIds"
           :selection-label="getUserSelectionLabel"
-          :actions-count="7"
+          :actions-count="customerWorkspace ? 1 : 7"
           :server-side-sort="true"
           default-sort-key="created_at"
           default-sort-order="desc"
@@ -290,16 +290,20 @@
           @sort="handleSort"
           @update:selected-keys="handleSelectedKeysUpdate"
         >
-          <template #cell-email="{ value }">
+          <template #cell-email="{ value, row }">
             <div class="flex items-center gap-2">
               <div
                 class="flex h-8 w-8 items-center justify-center rounded-full bg-primary-100 dark:bg-primary-900/30"
               >
                 <span class="text-sm font-medium text-primary-700 dark:text-primary-300">
-                  {{ value.charAt(0).toUpperCase() }}
+                  {{ (customerWorkspace && row.username ? row.username : value).charAt(0).toUpperCase() }}
                 </span>
               </div>
-              <span class="font-medium text-gray-900 dark:text-white">{{ value }}</span>
+              <div v-if="customerWorkspace && row.username" class="min-w-0">
+                <p class="truncate font-medium text-gray-900 dark:text-white">{{ row.username }}</p>
+                <p class="truncate text-xs text-gray-500 dark:text-dark-400">{{ value }}</p>
+              </div>
+              <span v-else class="font-medium text-gray-900 dark:text-white">{{ value }}</span>
             </div>
           </template>
 
@@ -433,7 +437,8 @@
           </template>
 
           <template #cell-balance="{ value, row }">
-            <div class="flex items-center gap-2">
+            <span v-if="customerWorkspace" class="font-medium tabular-nums">${{ value.toFixed(2) }}</span>
+            <div v-else class="flex items-center gap-2">
               <div class="group relative">
                 <button
                   class="font-medium text-gray-900 underline decoration-dashed decoration-gray-300 underline-offset-4 transition-colors hover:text-primary-600 dark:text-white dark:decoration-dark-500 dark:hover:text-primary-400"
@@ -574,10 +579,16 @@
           </template>
 
           <template #cell-concurrency="{ row }">
+            <span v-if="customerWorkspace" class="tabular-nums">{{ row.concurrency }}</span>
             <UserConcurrencyCell
+              v-else
               :current="row.current_concurrency ?? 0"
               :max="row.concurrency"
             />
+          </template>
+
+          <template #cell-rpm_limit="{ value }">
+            <span class="tabular-nums">{{ value ?? 0 }}</span>
           </template>
 
           <template #cell-status="{ value }">
@@ -611,7 +622,14 @@
           </template>
 
           <template #cell-actions="{ row }">
-            <div class="flex items-center gap-1">
+            <RouterLink
+              v-if="customerWorkspace"
+              :to="{ name: 'AdminCustomerConsole', params: { id: row.id } }"
+              class="btn btn-secondary whitespace-nowrap px-3 py-1.5 text-sm"
+            >
+              {{ t(row.role === 'admin' ? 'workspace.accountSettings' : 'workspace.console') }}
+            </RouterLink>
+            <div v-else class="flex items-center gap-1">
               <!-- Edit Button -->
               <button
                 @click="handleEdit(row)"
@@ -794,6 +812,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { RouterLink } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useTableSelection } from '@/composables/useTableSelection'
@@ -802,6 +821,8 @@ import Icon from '@/components/icons/Icon.vue'
 
 const { t } = useI18n()
 import { adminAPI } from '@/api/admin'
+
+const props = defineProps<{ customerWorkspace?: boolean }>()
 import type { AdminUser, AdminGroup, UserAttributeDefinition } from '@/types'
 import type { BatchUserUsageStats } from '@/api/admin/dashboard'
 import type { PlatformQuotaItem } from '@/api/admin/users'
@@ -892,18 +913,19 @@ const allColumns = computed<Column[]>(() => [
   { key: 'subscriptions', label: t('admin.users.columns.subscriptions'), sortable: false },
   { key: 'balance', label: t('admin.users.columns.balance'), sortable: true },
   { key: 'balance_platform_quota', label: t('admin.users.columns.balancePlatformQuota'), sortable: false },
-  { key: 'usage', label: t('admin.users.columns.usage'), sortable: false },
+  { key: 'usage', label: t(props.customerWorkspace ? 'workspace.userCharges' : 'admin.users.columns.usage'), sortable: false },
   { key: 'usage_anthropic', label: t('admin.users.columns.usageAnthropic'), sortable: false },
   { key: 'usage_openai', label: t('admin.users.columns.usageOpenAI'), sortable: false },
   { key: 'usage_gemini', label: t('admin.users.columns.usageGemini'), sortable: false },
   { key: 'usage_antigravity', label: t('admin.users.columns.usageAntigravity'), sortable: false },
-  { key: 'concurrency', label: t('admin.users.columns.concurrency'), sortable: true },
+  { key: 'concurrency', label: t(props.customerWorkspace ? 'workspace.concurrencyCap' : 'admin.users.columns.concurrency'), sortable: true },
+  ...(props.customerWorkspace ? [{ key: 'rpm_limit', label: t('workspace.rpmCap'), sortable: false }] : []),
   { key: 'status', label: t('admin.users.columns.status'), sortable: true },
   { key: 'last_active_at', label: t('admin.users.columns.lastActive'), sortable: true },
   { key: 'last_used_at', label: t('admin.users.columns.lastUsed'), sortable: true },
   { key: 'created_at', label: t('admin.users.columns.created'), sortable: true },
   { key: 'actions', label: t('admin.users.columns.actions'), sortable: false }
-])
+].filter(col => !props.customerWorkspace || col.key !== 'balance_platform_quota'))
 
 // Columns that can be toggled (exclude email and actions which are always visible)
 const toggleableColumns = computed(() =>
@@ -915,7 +937,11 @@ const toggleableColumns = computed(() =>
 const hiddenColumns = reactive<Set<string>>(new Set())
 
 // Default hidden columns (columns hidden by default on first load)
-const DEFAULT_HIDDEN_COLUMNS = [
+const DEFAULT_HIDDEN_COLUMNS = props.customerWorkspace ? [
+  'id', 'username', 'role', 'notes', 'groups', 'subscriptions', 'rpm_limit',
+  'last_active_at', 'last_used_at', 'created_at',
+  'usage_anthropic', 'usage_openai', 'usage_gemini', 'usage_antigravity'
+] : [
   'notes', 'groups', 'subscriptions', 'usage', 'concurrency',
   'usage_anthropic', 'usage_openai', 'usage_gemini', 'usage_antigravity',
   'balance_platform_quota'
@@ -926,11 +952,11 @@ const REMOVED_COLUMNS = new Set(['last_login_at'])
 const FORCED_VISIBLE_COLUMNS = new Set<string>()
 
 // localStorage keys for column settings
-const HIDDEN_COLUMNS_KEY = 'user-hidden-columns'
+const HIDDEN_COLUMNS_KEY = props.customerWorkspace ? 'workspace-user-hidden-columns' : 'user-hidden-columns'
 // 列设置 schema 版本号。每次给 DEFAULT_HIDDEN_COLUMNS 新增列时 bump 一次，
 // 并在 VERSION_NEW_HIDDEN_COLUMNS 中登记该版本新增的 key。
 // 这样老用户升级后这些新列会被自动隐藏一次，而不会影响他们对其它老列的偏好。
-const COLUMN_SETTINGS_VERSION_KEY = 'user-column-settings-version'
+const COLUMN_SETTINGS_VERSION_KEY = props.customerWorkspace ? 'workspace-user-column-settings-version' : 'user-column-settings-version'
 const COLUMN_SETTINGS_VERSION = 3
 const VERSION_NEW_HIDDEN_COLUMNS: Record<number, string[]> = {
   2: ['usage_anthropic', 'usage_openai', 'usage_gemini', 'usage_antigravity'],
@@ -1027,7 +1053,7 @@ const hasVisibleUsageColumn = computed(
   () => !hiddenColumns.has('usage') || PLATFORM_USAGE_COLUMNS.some((k) => !hiddenColumns.has(k))
 )
 const hasVisibleGroupsColumn = computed(() => !hiddenColumns.has('groups'))
-const hasVisiblePlatformQuotaColumn = computed(() => !hiddenColumns.has('balance_platform_quota'))
+const hasVisiblePlatformQuotaColumn = computed(() => !props.customerWorkspace && !hiddenColumns.has('balance_platform_quota'))
 const hasVisibleAttributeColumns = computed(() =>
   attributeDefinitions.value.some((def) => def.enabled && !hiddenColumns.has(`attr_${def.id}`))
 )
@@ -1042,7 +1068,7 @@ const columns = computed<Column[]>(() =>
 const users = ref<AdminUser[]>([])
 const loading = ref(false)
 const searchQuery = ref('')
-const USER_SORT_STORAGE_KEY = 'admin-users-table-sort'
+const USER_SORT_STORAGE_KEY = props.customerWorkspace ? 'workspace-admin-users-table-sort' : 'admin-users-table-sort'
 const loadInitialSortState = (): { sort_by: string; sort_order: 'asc' | 'desc' } => {
   const fallback = { sort_by: 'created_at', sort_order: 'desc' as 'asc' | 'desc' }
   const sortable = new Set(['email', 'id', 'username', 'role', 'balance', 'concurrency', 'status', 'last_used_at', 'last_active_at', 'created_at'])
@@ -1147,8 +1173,8 @@ const filterDropdownRef = ref<HTMLElement | null>(null)
 const columnDropdownRef = ref<HTMLElement | null>(null)
 
 // localStorage keys
-const FILTER_VALUES_KEY = 'user-filter-values'
-const VISIBLE_FILTERS_KEY = 'user-visible-filters'
+const FILTER_VALUES_KEY = props.customerWorkspace ? 'workspace-user-filter-values' : 'user-filter-values'
+const VISIBLE_FILTERS_KEY = props.customerWorkspace ? 'workspace-user-visible-filters' : 'user-visible-filters'
 
 // All filterable attribute definitions (enabled attributes)
 const filterableAttributes = computed(() =>
@@ -1224,7 +1250,7 @@ const getPlatformUsage = (userId: number, platform: string) =>
 // 排序状态独立于后端 sortState 持久化；缺失数据按 0 处理（desc 沉底、asc 置顶）。
 type UsageMetric = 'today' | 'total'
 type UsageSortState = { key: string; metric: UsageMetric; order: 'asc' | 'desc' } | null
-const USAGE_SORT_STORAGE_KEY = 'admin-users-usage-sort'
+const USAGE_SORT_STORAGE_KEY = props.customerWorkspace ? 'workspace-admin-users-usage-sort' : 'admin-users-usage-sort'
 // 列头排序按钮点击后弹出的"今日/近30天"选择菜单，同时只允许一个列展开。
 const openUsageSortMenu = ref<string | null>(null)
 

@@ -350,6 +350,11 @@ type ParsedRequest struct {
 	MaxTokens       int             // max_tokens 值（用于探测请求拦截）
 	SessionContext  *SessionContext // 可选：请求上下文区分因子（nil 时行为不变）
 
+	PreserveClaudeClientAttribution bool // opt-in native Messages groups forward the client's own billing attribution
+	haikuProviderModel              string
+	haikuSubagentModel              string // confirmed provider model pinned for this attempt only
+	haikuSubagentAccountID          int64
+
 	protocol      string    // 当前 Body 的协议格式，用于 Body 替换后刷新 raw range
 	systemRange   jsonRange // system/systemInstruction.parts 的 raw JSON 范围，绑定 Body 当前内容
 	messagesRange jsonRange // messages/contents 的 raw JSON 范围，绑定 Body 当前内容
@@ -1473,11 +1478,7 @@ func FilterSignatureSensitiveBlocksForRetry(body []byte, mappedModel string) []b
 	}
 
 	req["messages"] = newMessages
-	newBody, err := json.Marshal(req)
-	if err != nil {
-		return body
-	}
-	return newBody
+	return marshalThinkingFilterRequest(body, req)
 }
 
 // filterThinkingBlocksInternal removes invalid thinking blocks from request
@@ -1730,11 +1731,34 @@ func filterThinkingBlocksDecoded(body []byte, alwaysThinking bool) []byte {
 		}
 	}
 
-	newBody, err := json.Marshal(req)
+	return marshalThinkingFilterRequest(body, req)
+}
+
+// Thinking filters only edit conversation history and its controls. Keep the
+// original system value, including block order, opaque numbers and string escapes.
+func marshalThinkingFilterRequest(body []byte, req map[string]any) []byte {
+	var system []byte
+	if _, ok := req["system"]; ok {
+		// Match encoding/json's last-value rule when a root key is repeated.
+		gjson.Parse(openAIWSPayloadStringView(body)).ForEach(func(key, value gjson.Result) bool {
+			if key.Str == "system" {
+				system = sliceRawFromBody(body, value)
+			}
+			return true
+		})
+		req["system"] = nil // Reserve its slot without serializing a lossy decoded copy.
+	}
+	out, err := json.Marshal(req)
 	if err != nil {
 		return body
 	}
-	return newBody
+	if system != nil {
+		out, err = sjson.SetRawBytes(out, "system", system)
+		if err != nil {
+			return body
+		}
+	}
+	return out
 }
 
 // NormalizeClaudeOutputEffort normalizes Claude's output_config.effort value.

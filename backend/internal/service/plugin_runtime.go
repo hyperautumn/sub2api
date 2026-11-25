@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/egresscapture"
 	pluginv1 "github.com/Wei-Shaw/sub2api/pkg/pluginapi/v1"
 	hclog "github.com/hashicorp/go-hclog"
 	hcplugin "github.com/hashicorp/go-plugin"
@@ -271,7 +272,7 @@ func (r *pluginRuntime) kill() {
 	}
 }
 
-func (r *pluginRuntime) roundTrip(ctx context.Context, request *http.Request, proxyURL string, account *Account) (*http.Response, error) {
+func (r *pluginRuntime) roundTrip(ctx context.Context, request *http.Request, proxyURL string, account *Account) (response *http.Response, resultErr error) {
 	if request == nil || request.URL == nil || account == nil {
 		return nil, errors.New("插件出站请求参数不完整")
 	}
@@ -280,6 +281,11 @@ func (r *pluginRuntime) roundTrip(ctx context.Context, request *http.Request, pr
 	if err != nil {
 		cancel()
 		return nil, normalizePluginRPCError(ctx, "创建插件转发流", err, false)
+	}
+	request, capture := egresscapture.StartHTTP(request, account.ID)
+	defer func() { capture.AttachHTTP(response, resultErr) }()
+	if _, observe := egresscapture.TraceIdentityHTTP(request, account.ID, proxyURL, true); observe != nil {
+		defer func() { observe(response, resultErr) }()
 	}
 	requestID := strconv.FormatInt(time.Now().UnixNano(), 36) + "-" + strconv.FormatInt(account.ID, 36)
 	if err := stream.Send(&pluginv1.ForwardRequest{Frame: &pluginv1.ForwardRequest_Start{Start: &pluginv1.ForwardRequestStart{

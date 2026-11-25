@@ -20,6 +20,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	pkgerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
+	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
@@ -145,7 +146,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	defer h.maybeLogCompatibilityFallbackMetrics(reqLog)
 
 	// 读取请求体
-	body, err := readLenientJSONRequestBodyWithPrealloc(c.Request, h.cfg)
+	body, err := pkghttputil.ReadLenientJSONRequestBodyWithPrealloc(c.Request, gatewayMaxBodySize(h.cfg))
 	if err != nil {
 		if handleRequestBodyReadError(c, reqLog, err) {
 			return
@@ -169,8 +170,15 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
 		return
 	}
+	c.Request = rememberRequestIdentity(c.Request, apiKey, body, false)
 	body = parsedReq.Body.Bytes()
 	reqModel := parsedReq.Model
+	parsedReq.PreserveClaudeClientAttribution = haikuGroupEnabled(apiKey, c.Request.URL.Path)
+	requestedModel := clientRequestedModel(c, reqModel)
+	subagent, ok := h.haikuRoutingPlan(c, apiKey, body, requestedModel)
+	if !ok {
+		return
+	}
 	reqStream := parsedReq.Stream
 	bindRequestedReasoningEffort(c, body, reqModel)
 	ensureCompositeTargetPlatform(c, apiKey, reqModel)
@@ -275,17 +283,20 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	}
 
 	// 余额模式在途预留：防止并发请求在预检时看到同一份余额而集体透支。
-	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, body))
-	if err != nil {
-		reqLog.Info("gateway.inflight_reservation_rejected", zap.Error(err))
-		status, code, message, retryAfter := billingErrorDetails(err)
-		if retryAfter > 0 {
-			c.Header("Retry-After", strconv.Itoa(retryAfter))
+	var inflightRelease func()
+	if subagent == nil {
+		inflightRelease, err = reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, body))
+		if err != nil {
+			reqLog.Info("gateway.inflight_reservation_rejected", zap.Error(err))
+			h.rejectBillingAdmission(c, err, streamStarted)
+			return
 		}
-		h.handleStreamingAwareError(c, status, code, message, streamStarted)
-		return
 	}
-	defer inflightRelease()
+	defer func() {
+		if inflightRelease != nil {
+			inflightRelease()
+		}
+	}()
 
 	// 设置请求所属分组 ID（用于渠道级功能判断，如 WebSearch 模拟）
 	parsedReq.GroupID = apiKey.GroupID
@@ -314,6 +325,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		platform = apiKey.Group.Platform
 	}
 	sessionKey := sessionHash
+	if subagent != nil && sessionHash != "" {
+		sessionKey = "haiku-subagent:" + strconv.FormatInt(apiKey.ID, 10) + ":" + sessionHash
+	}
 	if platform == service.PlatformGemini && sessionHash != "" {
 		sessionKey = "gemini:" + sessionHash
 	}
@@ -629,7 +643,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	currentAPIKey := apiKey
 	currentSubscription := subscription
 	var fallbackGroupID *int64
-	if apiKey.Group != nil {
+	if apiKey.Group != nil && subagent == nil {
 		fallbackGroupID = apiKey.Group.FallbackGroupIDOnInvalidRequest
 	}
 	fallbackUsed := false
@@ -673,14 +687,35 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				zap.Bool("has_bound_session", hasBoundSession),
 				zap.Int("failed_account_count", len(fs.FailedAccountIDs)),
 			)
-			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), currentAPIKey.GroupID, sessionKey, reqModel, fs.FailedAccountIDs, parsedReq.MetadataUserID, subject.UserID)
+			var selection *service.AccountSelectionResult
+			var outboundModel string
+			if subagent != nil {
+				selectionCtx := c.Request.Context()
+				if subagent.thread {
+					selectionCtx = service.WithHaikuMessageThread(selectionCtx)
+				}
+				selection, outboundModel, err = h.gatewayService.SelectHaikuSubagentAccount(selectionCtx, currentAPIKey.GroupID,
+					sessionKey, fs.FailedAccountIDs, parsedReq.MetadataUserID, subject.UserID,
+					subagent.binding.AccountID, subagent.binding.Model, subagent.allowed)
+			} else {
+				selection, err = h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), currentAPIKey.GroupID, sessionKey, reqModel, fs.FailedAccountIDs, parsedReq.MetadataUserID, subject.UserID)
+			}
 			if err != nil {
 				if failoverClientGone(c) {
 					reqLog.Info("gateway.account_select_aborted_client_disconnected", zap.Error(err))
 					return
 				}
+				if subagent != nil && subagent.binding.AccountID != 0 && errors.Is(err, service.ErrNoAvailableAccounts) && !errors.Is(err, service.ErrAccountSelectionRateLimited) {
+					h.rejectHaikuThread(c, streamStarted)
+					return
+				}
 				if len(fs.FailedAccountIDs) == 0 || !errors.Is(err, service.ErrNoAvailableAccounts) {
-					cls := classifyNoAccountErrorFromGin(c, h.gatewayService, currentAPIKey, reqModel, reqModel, platform, err)
+					routingModel := reqModel
+					if subagent != nil {
+						// Availability of the original Opus model says nothing about the Haiku pool.
+						routingModel = ""
+					}
+					cls := classifyNoAccountErrorFromGin(c, h.gatewayService, currentAPIKey, routingModel, reqModel, platform, err)
 					if !cls.ModelNotFound {
 						markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 					}
@@ -723,7 +758,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			)
 
 			// 检查请求拦截（预热请求、SUGGESTION MODE等）
-			if account.IsInterceptWarmupEnabled() {
+			if subagent == nil && account.IsInterceptWarmupEnabled() {
 				interceptType := detectInterceptType(body, reqModel, parsedReq.MaxTokens, isClaudeCodeClient)
 				if interceptType != InterceptTypeNone {
 					if selection.Acquired && selection.ReleaseFunc != nil {
@@ -823,6 +858,35 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			// 账号槽位/等待计数需要在超时或断开时安全回收
 			accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
 
+			requestCtx := c.Request.Context()
+			var attemptPrice *service.HaikuAttemptPricing
+			if subagent != nil {
+				attemptParsedReq, err = service.PrepareHaikuSubagentAttempt(attemptParsedReq, account, outboundModel, selection.HaikuProviderModel)
+				if err != nil {
+					if accountReleaseFunc != nil {
+						accountReleaseFunc()
+					}
+					if subagent.binding.AccountID != 0 {
+						h.rejectHaikuThread(c, streamStarted)
+						return
+					}
+					fs.FailedAccountIDs[account.ID] = struct{}{}
+					continue
+				}
+				requestCtx, inflightRelease, attemptPrice, err = h.reserveHaikuAttempt(requestCtx, currentAPIKey, currentSubscription, selection,
+					requestedModel, outboundModel, body, len(attemptParsedReq.Body.Bytes()))
+				if err != nil {
+					if accountReleaseFunc != nil {
+						accountReleaseFunc()
+					}
+					h.rejectBillingAdmission(c, err, streamStarted)
+					return
+				}
+				if subagent.thread {
+					h.gatewayService.TrackHaikuThread(c, *currentAPIKey.GroupID, currentAPIKey.ID, account.ID, outboundModel)
+				}
+			}
+
 			// ===== 用户消息串行队列 START =====
 			var queueRelease func()
 			umqMode := h.getUserMsgQueueMode(account, attemptParsedReq)
@@ -876,7 +940,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			// ===== 用户消息串行队列 END =====
 
 			// 渠道模型映射只作用于本次账号尝试，避免 failover 后污染原始 ParsedRequest。
-			if channelMapping.Mapped {
+			if subagent == nil && channelMapping.Mapped {
 				attemptParsedReq.Model = channelMapping.MappedModel
 				if err := attemptParsedReq.ReplaceBody(h.gatewayService.ReplaceModelInBody(attemptParsedReq.Body.Bytes(), channelMapping.MappedModel)); err != nil {
 					h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
@@ -884,20 +948,21 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			// Bedrock CC 兼容：清理 body 专有字段 + 过滤 anthropic-beta header，适用于所有转发路径
-			if err := attemptParsedReq.ReplaceBody(h.gatewayService.ApplyBedrockCCCompat(c, attemptParsedReq.Body.Bytes(), attemptParsedReq.Model, account, apiKey.GroupID)); err != nil {
-				h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
-				return
+			if subagent == nil {
+				if err := attemptParsedReq.ReplaceBody(h.gatewayService.ApplyBedrockCCCompat(c, attemptParsedReq.Body.Bytes(), attemptParsedReq.Model, account, apiKey.GroupID)); err != nil {
+					h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
+					return
+				}
 			}
 			attemptBody := attemptParsedReq.Body.Bytes()
 
 			// 转发请求 - 根据账号平台分流
 			c.Set("parsed_request", attemptParsedReq)
 			var result *service.ForwardResult
-			requestCtx := c.Request.Context()
 			if fs.SwitchCount > 0 {
 				requestCtx = service.WithAccountSwitchCount(requestCtx, fs.SwitchCount, h.metadataBridgeEnabled())
 			}
-			if fs.ForceCacheBilling {
+			if subagent == nil && fs.ForceCacheBilling {
 				requestCtx = service.WithForceCacheBilling(requestCtx)
 			}
 			// 记录 Forward 前已写入字节数，Forward 后若增加则说明 SSE 内容已发，禁止 failover
@@ -945,11 +1010,17 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 				// 使用量记录通过有界 worker 池提交，避免请求热路径创建无界 goroutine。
 				// ForceCacheBilling 提前拍成标量，避免 worker 闭包保活 failover 状态里的响应体。
-				forceCacheBilling := fs.ForceCacheBilling
+				forceCacheBilling := subagent == nil && fs.ForceCacheBilling
 				quotaPlatform := service.QuotaPlatform(c.Request.Context(), currentAPIKey)
 				sessionID := service.ExtractClientSessionID(c)
 				channelUsageFields := clientRequestedUsageFields(c, channelMapping, reqModel, result.UpstreamModel)
-				h.submitUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
+				submit := h.submitUsageRecordTask
+				if attemptPrice != nil {
+					submit = h.submitMandatoryUsageRecordTask
+					result.HaikuPricing = attemptPrice
+					channelUsageFields = service.ChannelMappingResult{ChannelID: channelMapping.ChannelID, BillingModelSource: service.BillingModelSourceUpstream}.ToUsageFields(requestedModel, attemptPrice.Model())
+				}
+				submit(requestCtx, func(ctx context.Context) {
 					if err := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
 						Result:             result,
 						QuotaPlatform:      quotaPlatform,
@@ -1047,9 +1118,24 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						h.handleFailoverExhausted(c, failoverErr, account.Platform, true)
 						return
 					}
+					if subagent != nil && subagent.binding.AccountID != 0 {
+						// Continuing on a different credential would lose the provider-held history.
+						h.handleFailoverExhausted(c, failoverErr, account.Platform, streamStarted)
+						return
+					}
 					action := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
 					switch action {
 					case FailoverContinue:
+						if subagent != nil {
+							// This account never served a billable response. Free its reservation
+							// and RPM slot before pricing/admitting the next attempt.
+							if err := service.CustomerWorkspaceRequestFromContext(requestCtx).DiscardFailedAttempt(requestCtx); err != nil {
+								h.rejectBillingAdmission(c, service.ErrBillingServiceUnavailable, streamStarted)
+								return
+							}
+							inflightRelease()
+							inflightRelease = nil
+						}
 						// 本次尝试已确定性失败，立即释放该账号的会话注册
 						h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
 						delete(sessionSlotAccounts, account.ID)
@@ -2501,6 +2587,12 @@ func extractQuotaResetSeconds(err error) int {
 
 func billingErrorDetails(err error) (status int, code, message string, retryAfter int) {
 	switch {
+	case pkgerrors.Reason(err) == "CUSTOMER_WORKSPACE_LIMIT":
+		return http.StatusTooManyRequests, "rate_limit_exceeded", pkgerrors.Message(err), extractQuotaResetSeconds(err)
+	case errors.Is(err, service.ErrCustomerWorkspaceModel):
+		return http.StatusNotFound, "model_not_found", pkgerrors.Message(err), 0
+	case errors.Is(err, service.ErrCustomerWorkspaceTransport):
+		return http.StatusUnprocessableEntity, "invalid_request_error", pkgerrors.Message(err), 0
 	case errors.Is(err, service.ErrBillingServiceUnavailable):
 		return http.StatusServiceUnavailable, "billing_service_error", service.ErrBillingServiceUnavailable.Message, 0
 	case errors.Is(err, service.ErrBillingPriceUnavailable):
@@ -2550,6 +2642,10 @@ func (h *GatewayHandler) maybeLogCompatibilityFallbackMetrics(reqLog *zap.Logger
 
 func (h *GatewayHandler) submitUsageRecordTask(parent context.Context, task service.UsageRecordTask) {
 	if task == nil {
+		return
+	}
+	if service.CustomerWorkspaceRequestFromContext(parent) != nil {
+		h.submitMandatoryUsageRecordTask(parent, task)
 		return
 	}
 	task, abandon := wrapUsageRecordTaskContext(parent, task)

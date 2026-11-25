@@ -86,6 +86,9 @@
             <slot name="cell-actions" :row="row" :value="row['actions']" :expanded="actionsExpanded"></slot>
           </div>
         </div>
+        <div v-if="expandedRowKeys?.includes(resolveRowKey(row, index))" class="mt-3 border-t border-gray-200 pt-3 dark:border-dark-700">
+          <slot name="row-details" :row="row" />
+        </div>
       </div>
     </template>
   </div>
@@ -96,7 +99,8 @@
     class="table-wrapper"
     :class="{
       'actions-expanded': actionsExpanded,
-      'is-scrollable': isScrollable
+      'is-scrollable': isScrollable,
+      'with-row-details': expandedRowKeys !== undefined
     }"
   >
     <table class="w-full min-w-max divide-y divide-gray-200 dark:divide-dark-700">
@@ -207,50 +211,57 @@
                 :style="{ height: virtualPaddingTop + 'px', padding: 0, border: 'none' }">
             </td>
           </tr>
-          <tr
-            v-for="item in renderRows"
-            :key="resolveRowKey(item.row, item.index)"
-            :data-row-id="resolveRowKey(item.row, item.index)"
-            :data-index="item.index"
-            :ref="item.measure ? measureElement : undefined"
-            class="hover:bg-gray-50 dark:hover:bg-dark-800"
-            :class="{
-              'cursor-pointer': clickableRows,
-              'bg-primary-50/40 dark:bg-primary-900/10': selectable && isRowSelected(item.row, item.index)
-            }"
-            @click="clickableRows && emit('rowClick', item.row)"
-          >
-            <td v-if="selectable" class="w-11 min-w-11 px-3 py-4 text-center">
-              <input
-                type="checkbox"
-                class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-600 dark:bg-dark-800"
-                :checked="isRowSelected(item.row, item.index)"
-                :aria-label="getRowSelectionLabel(item.row, item.index)"
-                data-test="select-row"
-                @click.stop
-                @change="toggleRowSelection(item.row, item.index, ($event.target as HTMLInputElement).checked)"
-              />
-            </td>
-            <td
-              v-for="(column, colIndex) in columns"
-              :key="column.key"
-              :class="[
-                'whitespace-nowrap py-4 text-sm text-gray-900 dark:text-gray-100',
-                getAdaptivePaddingClass(),
-                getStickyColumnClass(column, colIndex),
-                column.class
-              ]"
+          <template v-for="item in renderRows" :key="resolveRowKey(item.row, item.index)">
+            <tr
+              :data-row-id="resolveRowKey(item.row, item.index)"
+              :data-index="item.index"
+              :ref="item.measure ? measureElement : undefined"
+              class="hover:bg-gray-50 dark:hover:bg-dark-800"
+              :class="{
+                'cursor-pointer': clickableRows,
+                'bg-primary-50/40 dark:bg-primary-900/10': selectable && isRowSelected(item.row, item.index)
+              }"
+              @click="clickableRows && emit('rowClick', item.row)"
             >
-              <slot :name="`cell-${column.key}`"
-                    :row="item.row"
-                    :value="item.row[column.key]"
-                    :expanded="actionsExpanded">
-                {{ column.formatter
-                   ? column.formatter(item.row[column.key], item.row)
-                   : item.row[column.key] }}
-              </slot>
-            </td>
-          </tr>
+              <td v-if="selectable" class="w-11 min-w-11 px-3 py-4 text-center">
+                <input
+                  type="checkbox"
+                  class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-600 dark:bg-dark-800"
+                  :checked="isRowSelected(item.row, item.index)"
+                  :aria-label="getRowSelectionLabel(item.row, item.index)"
+                  data-test="select-row"
+                  @click.stop
+                  @change="toggleRowSelection(item.row, item.index, ($event.target as HTMLInputElement).checked)"
+                />
+              </td>
+              <td
+                v-for="(column, colIndex) in columns"
+                :key="column.key"
+                :class="[
+                  'whitespace-nowrap py-4 text-sm text-gray-900 dark:text-gray-100',
+                  getAdaptivePaddingClass(),
+                  getStickyColumnClass(column, colIndex),
+                  column.class
+                ]"
+              >
+                <slot :name="`cell-${column.key}`"
+                      :row="item.row"
+                      :value="item.row[column.key]"
+                      :expanded="actionsExpanded">
+                  {{ column.formatter
+                     ? column.formatter(item.row[column.key], item.row)
+                     : item.row[column.key] }}
+                </slot>
+              </td>
+            </tr>
+            <tr v-if="expandedRowKeys?.includes(resolveRowKey(item.row, item.index))">
+              <td :colspan="tableColumnCount" class="bg-gray-50 px-3 py-2 dark:bg-dark-800">
+                <div class="table-row-details">
+                  <slot name="row-details" :row="item.row" />
+                </div>
+              </td>
+            </tr>
+          </template>
           <tr v-if="virtualPaddingBottom > 0" aria-hidden="true">
             <td :colspan="tableColumnCount"
                 :style="{ height: virtualPaddingBottom + 'px', padding: 0, border: 'none' }">
@@ -438,6 +449,7 @@ interface Props {
   expandableActions?: boolean
   actionsCount?: number // 操作按钮总数，用于判断是否需要展开功能
   rowKey?: string | ((row: any) => string | number)
+  expandedRowKeys?: Array<string | number>
   /**
    * Default sort configuration (only applied when there is no persisted sort state)
    */
@@ -754,7 +766,7 @@ const toggleAllVisible = (checked: boolean) => {
 // 是否启用虚拟化:仅桌面端且行数超过阈值时开启。小列表全量渲染,彻底绕开虚拟器的
 // 估算/测量/滚动补偿链路,消除可变行高导致的滚动抖动。
 const shouldVirtualize = computed(() =>
-  isDesktopViewport.value && (sortedData.value?.length ?? 0) > (props.virtualizeThreshold ?? 100)
+  isDesktopViewport.value && !props.expandedRowKeys && (sortedData.value?.length ?? 0) > (props.virtualizeThreshold ?? 100)
 )
 
 const rowVirtualizer = useVirtualizer(computed(() => ({
@@ -960,6 +972,18 @@ defineExpose({
   flex: 1;
   min-height: 0;
   isolation: isolate;
+}
+
+/* Detail rows follow the scroll viewport instead of the table’s intrinsic width. */
+.table-wrapper.with-row-details {
+  container-type: inline-size;
+}
+.table-row-details {
+  min-width: 0;
+  max-width: 100%;
+  width: calc(100cqi - 1.5rem);
+  position: sticky;
+  left: .75rem;
 }
 
 /* 表头容器，确保在滚动时覆盖表体内容 */

@@ -45,6 +45,8 @@ vi.mock('@/api/admin', () => ({
   adminAPI: {
     accounts: {
       create: createAccountMock,
+      generateAuthUrl: vi.fn().mockResolvedValue({ session_id: 'fixture', auth_url: 'https://example.test' }),
+      exchangeCode: vi.fn().mockResolvedValue({ token_type: 'Bearer' }),
       probeUpstreamBilling: probeUpstreamBillingMock,
       syncUpstreamModels: syncUpstreamModelsMock,
       checkMixedChannelRisk: vi.fn().mockResolvedValue({ has_risk: false }),
@@ -90,8 +92,8 @@ const OAuthAuthorizationFlowStub = defineComponent({
     showCodexPatOption: Boolean,
     initialInputMethod: String,
   },
-  data: () => ({ inputMethod: 'manual' }),
-  emits: ['import-codex-session', 'import-codex-pat'],
+  data: () => ({ inputMethod: 'manual', authCode: 'fixture' }),
+  emits: ['import-codex-session', 'import-codex-pat', 'generate-url', 'cookie-auth'],
   template: `
     <div>
       <button data-testid="import-codex-session" @click="$emit('import-codex-session', 'session-json')">session</button>
@@ -218,6 +220,39 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
   })
 
   afterEach(() => vi.useRealTimers())
+
+  it.each([
+    { type: 'oauth', method: 'code', select: true },
+    { type: 'setup-token', method: 'code', select: true },
+    { type: 'oauth', method: 'cookie', select: true },
+    { type: 'setup-token', method: 'cookie', select: false },
+  ])('saves the selected model inventory for $type through $method', async ({ type, method, select }) => {
+    const wrapper = mountModal()
+    await wrapper.get('input[type="radio"][value="' + type + '"]').setValue()
+    const selector = wrapper.getComponent(ModelWhitelistSelectorStub)
+    expect(selector.props('modelValue')).toEqual([])
+    const model = 'claude-haiku-4-5-20251001'
+    if (select) selector.vm.$emit('update:modelValue', [model])
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('Claude account')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    const flow = wrapper.getComponent(OAuthAuthorizationFlowStub)
+    if (method === 'cookie') {
+      flow.vm.$emit('cookie-auth', 'fixture-1\nfixture-2')
+    } else {
+      flow.vm.$emit('generate-url')
+      await flushPromises()
+      await selectButtonByText(wrapper, 'admin.accounts.oauth.completeAuth')
+    }
+    await flushPromises()
+    expect(createAccountMock).toHaveBeenCalledTimes(method === 'cookie' ? 2 : 1)
+    for (const [account] of createAccountMock.mock.calls) {
+      expect(account.type).toBe(type)
+      expect(account.credentials.model_mapping).toEqual(select ? { [model]: model } : undefined)
+    }
+    wrapper.unmount()
+  })
 
   it('sets month and year expiry presets without submitting the account form', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })

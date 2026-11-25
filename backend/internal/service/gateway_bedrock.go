@@ -69,6 +69,10 @@ func (s *GatewayService) forwardBedrock(
 
 	region := bedrockRuntimeRegion(account)
 	mappedModel, ok := ResolveBedrockModelID(account, reqModel)
+	if parsed.haikuProviderModel != "" {
+		// Already resolved against this account and prepriced before admission.
+		mappedModel, ok = parsed.haikuProviderModel, true
+	}
 	if !ok {
 		return nil, fmt.Errorf("unsupported bedrock model: %s", reqModel)
 	}
@@ -92,6 +96,10 @@ func (s *GatewayService) forwardBedrock(
 		return nil, fmt.Errorf("prepare bedrock request body: %w", err)
 	}
 
+	bedrockBody, err = finishClaudeWireBody(ctx, bedrockBody)
+	if err != nil {
+		return nil, err
+	}
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
 		proxyURL = account.Proxy.URL()
@@ -147,6 +155,9 @@ func (s *GatewayService) forwardBedrock(
 	if reqStream {
 		streamResult, err := s.handleBedrockStreamingResponse(ctx, resp, c, account, startTime, reqModel)
 		if err != nil {
+			if parsed.haikuProviderModel != "" {
+				return partialStreamUsageResult(c, resp, streamResult, reqModel, mappedModel, startTime, err), err
+			}
 			return nil, err
 		}
 		usage = streamResult.usage
@@ -163,15 +174,18 @@ func (s *GatewayService) forwardBedrock(
 	}
 
 	return &ForwardResult{
-		RequestID:        resp.Header.Get("x-amzn-requestid"),
-		UpstreamHeaders:  resp.Header,
-		Usage:            *usage,
-		Model:            reqModel,
-		UpstreamModel:    mappedModel,
-		Stream:           reqStream,
-		Duration:         time.Since(startTime),
-		FirstTokenMs:     firstTokenMs,
-		ClientDisconnect: clientDisconnect,
+		RequestID:                     resp.Header.Get("x-amzn-requestid"),
+		UpstreamHeaders:               resp.Header,
+		Usage:                         *usage,
+		Model:                         reqModel,
+		UpstreamModel:                 mappedModel,
+		UpstreamResponseModel:         observedUpstreamResponseModel(c),
+		UpstreamResponseModelConflict: observedUpstreamResponseModelConflict(c),
+		UpstreamResponseServiceTier:   observedUpstreamResponseServiceTier(c),
+		Stream:                        reqStream,
+		Duration:                      time.Since(startTime),
+		FirstTokenMs:                  firstTokenMs,
+		ClientDisconnect:              clientDisconnect,
 	}, nil
 }
 
@@ -397,6 +411,9 @@ func (s *GatewayService) handleBedrockNonStreamingResponse(
 
 	// 转换 Bedrock 特有的 amazon-bedrock-invocationMetrics 为标准 Anthropic usage 格式
 	// 并移除该字段避免透传给客户端
+	if observer := upstreamResponseModelObserverFromContext(c); observer != nil {
+		observer.ObserveAnthropic(body)
+	}
 	body = transformBedrockInvocationMetrics(body)
 
 	usage := parseClaudeUsageFromResponseBody(body)

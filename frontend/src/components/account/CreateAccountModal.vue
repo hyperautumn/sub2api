@@ -1499,6 +1499,11 @@
         </div>
       </div>
 
+      <AnthropicOAuthModelInventory
+        v-if="form.platform === 'anthropic' && isOAuthFlow"
+        v-model="anthropicOAuthModels"
+      />
+
       <!-- API Key input (only for apikey type, excluding Antigravity which has its own fields) -->
       <div v-if="form.type === 'apikey' && form.platform !== 'antigravity'" class="space-y-4">
         <div v-if="!isMultiProtocolPlatform || apiProtocol !== 'adaptive'">
@@ -4173,6 +4178,7 @@ import Icon from '@/components/icons/Icon.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
 import ProxyAdBanner from '@/components/common/ProxyAdBanner.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
+import AnthropicOAuthModelInventory from './AnthropicOAuthModelInventory.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
 import QuotaLimitCard from '@/components/account/QuotaLimitCard.vue'
 import Toggle from '@/components/common/Toggle.vue'
@@ -4645,6 +4651,7 @@ const modelMappings = ref<ModelMapping[]>([])
 const openAICompactModelMappings = ref<ModelMapping[]>([])
 const modelRestrictionMode = ref<'whitelist' | 'mapping'>('whitelist')
 const allowedModels = ref<string[]>([])
+const anthropicOAuthModels = ref<Record<string, unknown>>()
 const upstreamModelsPreviewed = ref(false)
 const DEFAULT_POOL_MODE_RETRY_COUNT = 3
 const MAX_POOL_MODE_RETRY_COUNT = 10
@@ -5167,6 +5174,7 @@ watch(
               : 'https://api.anthropic.com'
     }
     // Clear model-related settings
+    anthropicOAuthModels.value = undefined
     allowedModels.value = []
     upstreamModelsPreviewed.value = false
     modelMappings.value = []
@@ -5625,6 +5633,7 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
 
 // Methods
 const resetForm = () => {
+  anthropicOAuthModels.value = undefined
   step.value = 1
   form.name = ''
   form.notes = ''
@@ -7247,6 +7256,15 @@ const handleGrokExchange = async (authCode: string) => {
   }
 }
 
+function anthropicCredentials(tokenInfo: Record<string, unknown>): Record<string, unknown> {
+  const credentials = { ...tokenInfo }
+  if (anthropicOAuthModels.value && Object.keys(anthropicOAuthModels.value).length) {
+    credentials.model_mapping = anthropicOAuthModels.value
+  }
+  applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
+  return credentials
+}
+
 // Anthropic OAuth 授权码兑换
 const handleAnthropicExchange = async (authCode: string) => {
   if (!authCode.trim() || !oauth.sessionId.value) return
@@ -7325,8 +7343,7 @@ const handleAnthropicExchange = async (authCode: string) => {
       extra.custom_base_url = customBaseUrl.value.trim()
     }
 
-    const credentials: Record<string, unknown> = { ...tokenInfo }
-    applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
+    const credentials = anthropicCredentials(tokenInfo)
     await createAccountAndFinish(form.platform, addMethod.value as AccountType, credentials, extra)
   } catch (error: any) {
     oauth.error.value = error.response?.data?.detail || t('admin.accounts.oauth.authFailed')
@@ -7452,8 +7469,7 @@ const handleCookieAuth = async (sessionKey: string) => {
 
         const accountName = keys.length > 1 ? `${form.name} #${i + 1}` : form.name
 
-        const credentials: Record<string, unknown> = { ...tokenInfo }
-        applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
+        const credentials = anthropicCredentials(tokenInfo)
         if (tempUnschedEnabled.value) {
           credentials.temp_unschedulable_enabled = true
           credentials.temp_unschedulable_rules = tempUnschedPayload

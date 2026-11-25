@@ -13,6 +13,26 @@ import (
 
 const samplePayload = `{"model":"gpt-5.5","input":"hi","stream":false}`
 
+func TestLenientJSONReportsChangesToPayload(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		raw     string
+		changed bool
+	}{
+		{"valid", samplePayload, false},
+		{"bom", "\xef\xbb\xbf" + samplePayload, true},
+		{"raw newline", "{\"input\":\"a\nb\"}", true},
+		{"escaped newline", `{"input":"a\nb"}`, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, changed, err := ReadLenientJSONRequestBodyWithChange(newRequestWithBody(t, []byte(tt.raw), ""), 1024)
+			if err != nil || changed != tt.changed || (string(got) != tt.raw) != tt.changed {
+				t.Fatalf("changed=%t, payload=%q, error=%v", changed, got, err)
+			}
+		})
+	}
+}
+
 func newRequestWithBody(t *testing.T, body []byte, encoding string) *http.Request {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))

@@ -469,11 +469,16 @@ func normalizeVertexAnthropicModelID(model string) string {
 }
 
 func buildVertexAnthropicRequestBody(body []byte) ([]byte, error) {
-	var payload map[string]any
+	// Only the envelope changes for Vertex. Keep nested values opaque so
+	// identifiers and parameters larger than 2^53 retain their exact value.
+	var payload map[string]json.RawMessage
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, fmt.Errorf("parse anthropic vertex request body: %w", err)
 	}
+	if payload == nil {
+		return nil, errors.New("parse anthropic vertex request body: expected a JSON object")
+	}
 	delete(payload, "model")
-	payload["anthropic_version"] = vertexAnthropicVersion
+	payload["anthropic_version"] = json.RawMessage(`"` + vertexAnthropicVersion + `"`)
 	return json.Marshal(payload)
 }

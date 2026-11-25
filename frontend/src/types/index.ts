@@ -640,6 +640,8 @@ export interface Group {
 }
 
 export interface AdminGroup extends Group {
+  claude_subagent_routing_enabled?: boolean
+  claude_code_version?: string
   // 管理端的 name / description 始终是原字段，各语言译文另放在 i18n 里
   i18n?: GroupI18n
   force_openai_fast: boolean
@@ -849,6 +851,8 @@ export interface CreateGroupRequest {
   profit_control_enabled?: boolean
   profit_min_margin?: number
   profit_safety_buffer?: number
+  claude_subagent_routing_enabled?: boolean
+  claude_code_version?: string
   claude_code_only?: boolean
   fallback_group_id?: number | null
   fallback_group_id_on_invalid_request?: number | null
@@ -917,6 +921,8 @@ export interface UpdateGroupRequest {
   profit_control_enabled?: boolean
   profit_min_margin?: number
   profit_safety_buffer?: number
+  claude_subagent_routing_enabled?: boolean
+  claude_code_version?: string
   claude_code_only?: boolean
   fallback_group_id?: number | null
   fallback_group_id_on_invalid_request?: number | null

@@ -51,6 +51,75 @@ function makeAccount(overrides: Partial<Account>): Account {
 }
 
 describe('AccountStatusIndicator', () => {
+  it.each(['2099-11-23T15:06:09Z', '2020-11-23T15:06:09Z'])('shows revoked OAuth across the cooldown boundary (%s)', async (cooldown) => {
+    const account = makeAccount({
+      platform: 'anthropic',
+      temp_unschedulable_until: cooldown,
+      temp_unschedulable_reason: 'OAuth 401: OAuth access token has been revoked.'
+    })
+    const wrapper = mount(AccountStatusIndicator, { props: { account } })
+
+    const badge = wrapper.get('button.badge-danger')
+    expect(badge.text()).toBe('admin.accounts.status.oauthRevoked')
+    expect(wrapper.text()).not.toContain('admin.accounts.status.tempUnschedulable')
+    await badge.trigger('click')
+    expect(wrapper.emitted('reauth')).toEqual([[account]])
+  })
+
+  it('keeps the regular scheduling-protection status for quota cooldowns', () => {
+    const wrapper = mount(AccountStatusIndicator, {
+      props: {
+        account: makeAccount({
+          platform: 'anthropic',
+          temp_unschedulable_until: '2099-11-23T16:30:00Z',
+          temp_unschedulable_reason: '{"source":"account_scheduling_threshold","window":"5h","threshold_percent":90}'
+        })
+      }
+    })
+
+    expect(wrapper.get('button.badge-warning').text()).toBe('admin.accounts.status.tempUnschedulable')
+  })
+
+  it('shows the first OAuth authentication failure as soon as the row changes', async () => {
+    const account = makeAccount({ platform: 'anthropic' })
+    const wrapper = mount(AccountStatusIndicator, { props: { account } })
+    expect(wrapper.get('.badge-success').text()).toBe('admin.accounts.status.active')
+
+    await wrapper.setProps({
+      account: {
+        ...account,
+        temp_unschedulable_until: '2099-11-23T15:06:09Z',
+        temp_unschedulable_reason: 'OAuth 401: invalid or expired credentials'
+      }
+    })
+    expect(wrapper.get('button.badge-danger').text()).toBe('admin.accounts.status.oauthAuthFailed')
+  })
+
+  it('replaces a historical revocation after the account serves a successful request', async () => {
+    const account = makeAccount({
+      platform: 'anthropic',
+      temp_unschedulable_until: '2020-11-23T15:06:09Z',
+      temp_unschedulable_reason: 'OAuth 401: OAuth access token has been revoked.'
+    })
+    const wrapper = mount(AccountStatusIndicator, { props: { account } })
+    await wrapper.setProps({ account: { ...account, last_used_at: '2020-11-23T15:06:30Z' } })
+    expect(wrapper.get('.badge-success').text()).toBe('admin.accounts.status.active')
+  })
+
+  it('shows reauthorization required for an invalid OAuth refresh grant', () => {
+    const wrapper = mount(AccountStatusIndicator, {
+      props: {
+        account: makeAccount({
+          platform: 'anthropic',
+          status: 'error',
+          error_message: 'Token refresh failed (non-retryable): status 400, {"error":"invalid_grant"}'
+        })
+      }
+    })
+
+    expect(wrapper.get('button.badge-danger').text()).toBe('admin.accounts.status.oauthReauthRequired')
+  })
+
   it('Claude 5 系列模型限流时显示 Opus 和 Sonnet 的短别名', () => {
     const wrapper = mount(AccountStatusIndicator, {
       props: {

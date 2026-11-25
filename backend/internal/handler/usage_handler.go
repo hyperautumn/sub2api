@@ -252,6 +252,10 @@ func (h *UsageHandler) List(c *gin.Context) {
 		return
 	}
 
+	if err := h.usageService.ApplyCustomerWorkspaceCharges(c.Request.Context(), records); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 	out := make([]dto.UsageLog, 0, len(records))
 	for i := range records {
 		out = append(out, *dto.UsageLogFromService(&records[i]).Localized(c.GetHeader("Accept-Language")))
@@ -400,7 +404,12 @@ func (h *UsageHandler) GetByID(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, dto.UsageLogFromService(record).Localized(c.GetHeader("Accept-Language")))
+	records := []service.UsageLog{*record}
+	if err := h.usageService.ApplyCustomerWorkspaceCharges(c.Request.Context(), records); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, dto.UsageLogFromService(&records[0]).Localized(c.GetHeader("Accept-Language")))
 }
 
 // Stats handles getting usage statistics

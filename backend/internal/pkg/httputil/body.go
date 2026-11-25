@@ -211,18 +211,26 @@ func readRequestBodyChunksWithBudget(ctx context.Context, reader io.Reader, init
 // ReadLenientJSONRequestBodyWithPrealloc reads a request body and normalizes
 // JSON string control bytes before strict validation.
 func ReadLenientJSONRequestBodyWithPrealloc(req *http.Request, maxNormalizedBytes int64) ([]byte, error) {
+	data, _, err := ReadLenientJSONRequestBodyWithChange(req, maxNormalizedBytes)
+	return data, err
+}
+
+// ReadLenientJSONRequestBodyWithChange also reports repairs to the decoded JSON
+// bytes, so an intermediary can invalidate client-supplied payload attribution.
+func ReadLenientJSONRequestBodyWithChange(req *http.Request, maxNormalizedBytes int64) ([]byte, bool, error) {
 	if req == nil {
-		return nil, nil
+		return nil, false, nil
 	}
 	body, err := readRequestBodyWithBudget(req)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	normalized, err := normalizeLenientJSONRequestBody(req.Context(), body.data, maxNormalizedBytes)
+	changed := normalized.charged > 0 || len(body.data) != len(normalized.data)
 	if err != nil || normalized.charged > 0 {
 		body.release(req.Context())
 	}
-	return normalized.data, err
+	return normalized.data, changed, err
 }
 
 func decompressRequestBody(encoding string, raw []byte) ([]byte, error) {

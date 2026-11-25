@@ -45,6 +45,9 @@ func describeBody(data []byte, total int64, complete bool, headers http.Header) 
 	}
 	contentType, _, _ := mime.ParseMediaType(headerValue(headers, "Content-Type"))
 	switch {
+	case len(data) > 16<<20 && contentType != frameMediaType:
+		// Large inputs remain complete without decoding a second structured copy in memory.
+		result["format"], result["body"] = plainBody(data)
 	case contentType == frameMediaType:
 		result["format"], result["body"] = "websocket_frames", describeFrames(data)
 	case contentType == "text/event-stream" || looksLikeEventStream(bytes.TrimSpace(data)):

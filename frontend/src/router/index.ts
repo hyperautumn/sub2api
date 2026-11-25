@@ -486,6 +486,32 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/customer-workspace',
+    name: 'AdminCustomerWorkspace',
+    component: () => import('@/views/admin/UsersView.vue'),
+    props: { customerWorkspace: true },
+    meta: { requiresAuth: true, requiresAdmin: true, titleKey: 'nav.customerWorkspace' }
+  },
+  {
+    path: '/admin/customer-workspace/:id(\\d+)/:tab?',
+    name: 'AdminCustomerConsole',
+    component: () => import('@/views/admin/workspace/CustomerConsoleView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, titleKey: 'workspace.console' }
+  },
+  {
+    path: '/admin/group-workspace',
+    name: 'AdminGroupWorkspace',
+    component: () => import('@/views/admin/GroupsView.vue'),
+    props: { groupWorkspace: true },
+    meta: { requiresAuth: true, requiresAdmin: true, titleKey: 'nav.groupWorkspace' }
+  },
+  {
+    path: '/admin/group-workspace/:id(\\d+)',
+    name: 'AdminGroupWorkspaceDetail',
+    component: () => import('@/views/admin/workspace/GroupWorkspaceDetailView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, titleKey: 'workspace.groupDetail' }
+  },
+  {
     path: '/admin/channels',
     redirect: '/admin/channels/pricing'
   },

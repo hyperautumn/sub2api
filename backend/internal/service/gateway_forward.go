@@ -93,6 +93,19 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	if parsed == nil {
 		return nil, fmt.Errorf("parse request: empty request")
 	}
+	routed := parsed.haikuSubagentModel != ""
+	if parsed.PreserveClaudeClientAttribution || routed {
+		ctx = context.WithValue(ctx, preserveClaudeAttributionKey{}, true)
+	}
+	if routed {
+		pin := haikuSelection{groupID: derefGroupID(parsed.GroupID), model: parsed.haikuSubagentModel, provider: parsed.haikuProviderModel}
+		_, provider := pin.choose(ctx, account)
+		if provider == "" || provider != parsed.haikuProviderModel || account.ID != parsed.haikuSubagentAccountID || parsed.Model != parsed.haikuSubagentModel ||
+			gjson.GetBytes(parsed.Body.Bytes(), "model").String() != parsed.Model {
+			return nil, fmt.Errorf("subagent attempt model changed before forwarding")
+		}
+		ctx = context.WithValue(ctx, haikuForwardKey{}, true)
+	}
 	// API-key mappings and OAuth native IDs are resolved before mimicry.
 	validationModel := parsed.Model
 	if account != nil {
@@ -123,11 +136,11 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	beginUpstreamResponseModelObservation(c)
 
 	// Web Search 模拟：纯 web_search 请求时，直接调用搜索 API 构造响应
-	if account != nil && s.shouldEmulateWebSearch(ctx, account, parsed.GroupID, parsed.Body.Bytes()) {
+	if !routed && account != nil && s.shouldEmulateWebSearch(ctx, account, parsed.GroupID, parsed.Body.Bytes()) {
 		return s.handleWebSearchEmulation(ctx, c, account, parsed)
 	}
 
-	if account != nil && account.IsAnthropicAPIKeyPassthroughEnabled() {
+	if !routed && account != nil && account.IsAnthropicAPIKeyPassthroughEnabled() {
 		passthroughBody := parsed.Body.Bytes()
 		passthroughModel := parsed.Model
 		if passthroughModel != "" {
@@ -210,7 +223,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		isClaudeCode = systemHasBillingAttributionBlock(body)
 	}
 
-	shouldMimicClaudeCode := account.IsOAuth() && !isClaudeCode
+	shouldMimicClaudeCode := !routed && account.IsOAuth() && !isClaudeCode && !parsed.PreserveClaudeClientAttribution
 
 	if shouldMimicClaudeCode {
 		// 与 Parrot 对齐：OAuth 账号无条件重写 system（即使客户端已发了 Claude Code
@@ -271,7 +284,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	// 抹除 "Today's date is …" 语句里可能被注入的隐写指纹（4 种撇号 × 2 种日期
 	// 分隔符），还原为 ASCII 撇号 + "-" 分隔符。运行在 mimicry 分支之外，
 	// 保证真实 Claude Code 客户端注入的指纹同样被清洗。
-	if next, ok := s.normalizeClientDatelineIfEnabled(ctx, account, body); ok {
+	if next, ok := s.normalizeClientDatelineIfEnabled(ctx, account, body); ok && !routed {
 		if err := replaceBody(next); err != nil {
 			return nil, err
 		}
@@ -287,7 +300,10 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	// - OAuth/SetupToken 账号：使用 Anthropic 标准映射（短ID → 长ID）
 	mappedModel := reqModel
 	mappingSource := ""
-	if account.Type == AccountTypeAPIKey {
+	if routed {
+		mappedModel = parsed.haikuProviderModel
+		mappingSource = "haiku_attempt"
+	} else if account.Type == AccountTypeAPIKey {
 		mappedModel = account.GetMappedModel(reqModel)
 		if mappedModel != reqModel {
 			mappingSource = "account"
@@ -322,14 +338,21 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		logger.LegacyPrintf("service.gateway", "Model mapping applied: %s -> %s (account: %s, source=%s)", originalModel, mappedModel, account.Name, mappingSource)
 	}
 
-	if s.shouldInjectAnthropicCacheTTL1h(ctx, account) {
+	if !routed && s.shouldInjectAnthropicCacheTTL1h(ctx, account) {
 		if err := replaceBody(injectAnthropicCacheControlTTL1h(body)); err != nil {
 			return nil, err
 		}
 	}
 
 	// 获取凭证
-	token, tokenType, err := s.GetAccessToken(ctx, account)
+	var token, tokenType string
+	if routed && account.IsOAuth() {
+		// The regular refresh client is for interactive Claude accounts. An
+		// inference bearer is provisioned and renewed by its own issuer.
+		token, tokenType = account.GetCredential("access_token"), "oauth"
+	} else {
+		token, tokenType, err = s.GetAccessToken(ctx, account)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -337,13 +360,16 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	// 获取代理URL（自定义 base URL 模式下，proxy 通过 buildCustomRelayURL 作为查询参数传递）
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
-		if !account.IsCustomBaseURLEnabled() || account.GetCustomBaseURL() == "" {
+		if routed || !account.IsCustomBaseURLEnabled() || account.GetCustomBaseURL() == "" {
 			proxyURL = account.Proxy.URL()
 		}
 	}
 
 	// 解析 TLS 指纹 profile（同一请求生命周期内不变，避免重试循环中重复解析）
 	tlsProfile := s.tlsFPProfileService.ResolveTLSProfile(account)
+	if routed {
+		tlsProfile = nil
+	}
 
 	// 调试日志：记录即将转发的账号信息
 	logger.LegacyPrintf("service.gateway", "[Forward] Using account: ID=%d Name=%s Platform=%s Type=%s TLSFingerprint=%v Proxy=%s",
@@ -395,7 +421,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		if err != nil {
 			return nil, err
 		}
-		// 记录本次实际发送的 wire body；只有请求成功后才写回 ParsedRequest，避免 400 retry 基于已签名 CCH 再改写。
+		// 记录本次发送的正文。失败重试仍从当前尝试的原始正文开始。
 		lastWireBody = wireBody
 
 		// 发送请求
@@ -805,7 +831,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	// 处理正常响应
 
 	if !bytes.Equal(lastWireBody, body) {
-		// 成功后再同步最终 wire body，避免失败重试从已签名 CCH 的 body 继续派生。
+		// 成功后再将实际发出的正文同步给 ParsedRequest。
 		if err := replaceBody(lastWireBody); err != nil {
 			return nil, err
 		}
@@ -825,6 +851,11 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		if err != nil {
 			var sseErr *sseStreamErrorEventError
 			if errors.As(err, &sseErr) {
+				if routed && c.Writer.Size() != writerSizeBeforeStream {
+					if partial := partialStreamUsageResult(c, resp, streamResult, originalModel, mappedModel, startTime, err); partial != nil {
+						return partial, err
+					}
+				}
 				return nil, s.sseStreamErrorEventFailover(ctx, c, account, resp, sseErr.RawData, reqModel, c.Writer.Size() != writerSizeBeforeStream)
 			}
 			// 流中断（缺失 terminal 事件、读错误、数据间隔超时等）时保留已观测到的
@@ -942,7 +973,7 @@ func (s *GatewayService) ResolveChannelMappingAndRestrict(ctx context.Context, g
 // 供调度阶段预检查（requested / channel_mapped）。
 // upstream 需逐账号检查，此处返回 false。
 func (s *GatewayService) checkChannelPricingRestriction(ctx context.Context, groupID *int64, requestedModel string) bool {
-	if groupID == nil || s.channelService == nil || requestedModel == "" {
+	if groupID == nil || s.channelService == nil || requestedModel == "" || haikuPolicy(ctx, requestedModel) != nil {
 		return false
 	}
 	mapping := s.channelService.ResolveChannelMapping(ctx, *groupID, requestedModel)
@@ -977,6 +1008,10 @@ func billingModelForRestriction(source, requestedModel, channelMappedModel strin
 func (s *GatewayService) isUpstreamModelRestrictedByChannel(ctx context.Context, groupID int64, account *Account, requestedModel string) bool {
 	if s.channelService == nil {
 		return false
+	}
+	if policy := haikuPolicy(ctx, requestedModel); policy != nil {
+		// accountModel already checked the channel for the concrete target.
+		return policy.accountModel(ctx, account) == ""
 	}
 	upstreamModel := resolveAccountUpstreamModel(account, requestedModel)
 	if upstreamModel == "" {

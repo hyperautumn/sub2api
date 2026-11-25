@@ -839,6 +839,31 @@ func TestFilterThinkingBlocksForRetry_NoContextManagement_Unaffected(t *testing.
 
 // FilterSignatureSensitiveBlocksForRetry — 包含 context_management 的场景
 
+func TestThinkingFiltersPreserveOriginalSystem(t *testing.T) {
+	const system = `[ {"type":"text", "text":"first"}, {"type":"text","text":"client <billing>\u0026", "opaque":9007199254740993, "nested":{"decimal":1.2300e+04}} ]`
+	const history = `"thinking":{"type":"enabled"},"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"history"},{"type":"tool_use","name":"lookup","id":"t","input":{}}]}]`
+	for _, tc := range []struct {
+		name   string
+		filter func([]byte, string) []byte
+		first  string
+	}{
+		{"prefilter", FilterThinkingBlocks, "tool_use"},
+		{"signature retry", FilterSignatureSensitiveBlocksForRetry, "text"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// An earlier duplicate exercises the decoder's choice of the final system.
+			body := []byte(`{"system":"old","system":` + system + "," + history + "}")
+			out := tc.filter(body, "claude-sonnet-4-5")
+			require.Equal(t, system, gjson.GetBytes(out, "system").Raw)
+			require.Equal(t, tc.first, gjson.GetBytes(out, "messages.0.content.0.type").String())
+			if tc.name == "signature retry" {
+				require.False(t, gjson.GetBytes(out, "thinking").Exists())
+				require.Contains(t, gjson.GetBytes(out, "messages.0.content.1.text").String(), "(tool_use)")
+			}
+		})
+	}
+}
+
 func TestFilterSignatureSensitiveBlocksForRetry_RemovesClearThinkingStrategy(t *testing.T) {
 	input := []byte(`{
 		"thinking":{"type":"enabled","budget_tokens":1024},

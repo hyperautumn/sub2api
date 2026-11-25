@@ -186,6 +186,9 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 
 		if cfg.RunMode == config.RunModeSimple {
 			c.Set(string(ContextKeyAPIKey), apiKey)
+			if store := apiKeyService.CustomerWorkspace(); store != nil {
+				c.Request = c.Request.WithContext(service.WithCustomerWorkspaceRepository(c.Request.Context(), store))
+			}
 			c.Request = egresscapture.WithVerifiedKey(c.Request, apiKey.ID)
 			c.Set(string(ContextKeyUser), AuthSubject{
 				UserID:      apiKey.User.ID,
@@ -280,6 +283,9 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			c.Set(string(ContextKeySubscription), subscription)
 		}
 		c.Set(string(ContextKeyAPIKey), apiKey)
+		if store := apiKeyService.CustomerWorkspace(); store != nil {
+			c.Request = c.Request.WithContext(service.WithCustomerWorkspaceRepository(c.Request.Context(), store))
+		}
 		c.Request = egresscapture.WithVerifiedKey(c.Request, apiKey.ID)
 		c.Set(string(ContextKeyUser), AuthSubject{
 			UserID:      apiKey.User.ID,

@@ -1227,6 +1227,22 @@ export default {
           detector: '内置识别'
         }
       },
+      claudeAgent: {
+        simpleHint: "带有子代理标记的 Messages 请求使用分组内已授权的 Haiku 模型。",
+        routing: "子代理分流到 Haiku",
+        hint: "带有子代理标记的 Messages 请求使用分组内已授权的 Haiku 模型，并按实际出站模型计费。",
+        version: "Claude Code 基础版本（官方客户端核对）",
+        unspecified: "未指定",
+        observed: "最近 {last} SGT · {day} 采样 {count} 条",
+        failed: "版本目录加载失败。",
+        empty: "暂无采样版本。每天 01:00（新加坡）抽样前一天的入站记录。",
+        localFixture: "本地回归样本",
+        sample: "Prompt ID / Index",
+        saveLocal: "保存到此浏览器",
+        localSaved: "已保存到此浏览器。",
+        invalidIndex: "请填写非负整数。",
+        localFailed: "浏览器存储不可用。",
+      },
       claudeCode: {
         title: 'Claude Code 客户端限制',
         tooltip:

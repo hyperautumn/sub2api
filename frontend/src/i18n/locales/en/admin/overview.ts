@@ -1230,6 +1230,22 @@ export default {
           detector: 'Detector'
         }
       },
+      claudeAgent: {
+        simpleHint: "Marked Messages requests use an authorized Haiku model in this group.",
+        routing: "Route subagents to Haiku",
+        hint: "Marked Messages requests use an authorized Haiku model in this group and are billed for the model sent upstream.",
+        version: "Claude Code base version (official client verification)",
+        unspecified: "Unspecified",
+        observed: "Last seen {last} SGT · {count} samples on {day}",
+        failed: "Unable to load the version catalogue.",
+        empty: "No sampled versions yet. The previous day’s inbound records are sampled at 01:00 Singapore time.",
+        localFixture: "Local regression fixture",
+        sample: "Prompt ID / Index",
+        saveLocal: "Save to this browser",
+        localSaved: "Saved in this browser.",
+        invalidIndex: "Enter a nonnegative integer.",
+        localFailed: "Browser storage is unavailable.",
+      },
       claudeCode: {
         title: 'Claude Code Client Restriction',
         tooltip: 'When enabled, this group only allows official Claude Code clients. Non-Claude Code requests will be rejected or fallback to the specified group.',

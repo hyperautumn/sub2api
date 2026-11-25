@@ -22146,6 +22146,8 @@ type GroupMutation struct {
 	long_context_pricing_enabled            *bool
 	model_pricing                           *jsontext.Value
 	appendmodel_pricing                     jsontext.Value
+	claude_subagent_routing_enabled         *bool
+	claude_code_version                     *string
 	claude_code_only                        *bool
 	fallback_group_id                       *int64
 	addfallback_group_id                    *int64
@@ -24546,6 +24548,78 @@ func (m *GroupMutation) ResetModelPricing() {
 	delete(m.clearedFields, group.FieldModelPricing)
 }
 
+// SetClaudeSubagentRoutingEnabled sets the "claude_subagent_routing_enabled" field.
+func (m *GroupMutation) SetClaudeSubagentRoutingEnabled(b bool) {
+	m.claude_subagent_routing_enabled = &b
+}
+
+// ClaudeSubagentRoutingEnabled returns the value of the "claude_subagent_routing_enabled" field in the mutation.
+func (m *GroupMutation) ClaudeSubagentRoutingEnabled() (r bool, exists bool) {
+	v := m.claude_subagent_routing_enabled
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldClaudeSubagentRoutingEnabled returns the old "claude_subagent_routing_enabled" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldClaudeSubagentRoutingEnabled(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldClaudeSubagentRoutingEnabled is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldClaudeSubagentRoutingEnabled requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldClaudeSubagentRoutingEnabled: %w", err)
+	}
+	return oldValue.ClaudeSubagentRoutingEnabled, nil
+}
+
+// ResetClaudeSubagentRoutingEnabled resets all changes to the "claude_subagent_routing_enabled" field.
+func (m *GroupMutation) ResetClaudeSubagentRoutingEnabled() {
+	m.claude_subagent_routing_enabled = nil
+}
+
+// SetClaudeCodeVersion sets the "claude_code_version" field.
+func (m *GroupMutation) SetClaudeCodeVersion(s string) {
+	m.claude_code_version = &s
+}
+
+// ClaudeCodeVersion returns the value of the "claude_code_version" field in the mutation.
+func (m *GroupMutation) ClaudeCodeVersion() (r string, exists bool) {
+	v := m.claude_code_version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldClaudeCodeVersion returns the old "claude_code_version" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldClaudeCodeVersion(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldClaudeCodeVersion is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldClaudeCodeVersion requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldClaudeCodeVersion: %w", err)
+	}
+	return oldValue.ClaudeCodeVersion, nil
+}
+
+// ResetClaudeCodeVersion resets all changes to the "claude_code_version" field.
+func (m *GroupMutation) ResetClaudeCodeVersion() {
+	m.claude_code_version = nil
+}
+
 // SetClaudeCodeOnly sets the "claude_code_only" field.
 func (m *GroupMutation) SetClaudeCodeOnly(b bool) {
 	m.claude_code_only = &b
@@ -25995,7 +26069,7 @@ func (m *GroupMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *GroupMutation) Fields() []string {
-	fields := make([]string, 0, 68)
+	fields := make([]string, 0, 70)
 	if m.created_at != nil {
 		fields = append(fields, group.FieldCreatedAt)
 	}
@@ -26124,6 +26198,12 @@ func (m *GroupMutation) Fields() []string {
 	}
 	if m.model_pricing != nil {
 		fields = append(fields, group.FieldModelPricing)
+	}
+	if m.claude_subagent_routing_enabled != nil {
+		fields = append(fields, group.FieldClaudeSubagentRoutingEnabled)
+	}
+	if m.claude_code_version != nil {
+		fields = append(fields, group.FieldClaudeCodeVersion)
 	}
 	if m.claude_code_only != nil {
 		fields = append(fields, group.FieldClaudeCodeOnly)
@@ -26294,6 +26374,10 @@ func (m *GroupMutation) Field(name string) (ent.Value, bool) {
 		return m.LongContextPricingEnabled()
 	case group.FieldModelPricing:
 		return m.ModelPricing()
+	case group.FieldClaudeSubagentRoutingEnabled:
+		return m.ClaudeSubagentRoutingEnabled()
+	case group.FieldClaudeCodeVersion:
+		return m.ClaudeCodeVersion()
 	case group.FieldClaudeCodeOnly:
 		return m.ClaudeCodeOnly()
 	case group.FieldFallbackGroupID:
@@ -26439,6 +26523,10 @@ func (m *GroupMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldLongContextPricingEnabled(ctx)
 	case group.FieldModelPricing:
 		return m.OldModelPricing(ctx)
+	case group.FieldClaudeSubagentRoutingEnabled:
+		return m.OldClaudeSubagentRoutingEnabled(ctx)
+	case group.FieldClaudeCodeVersion:
+		return m.OldClaudeCodeVersion(ctx)
 	case group.FieldClaudeCodeOnly:
 		return m.OldClaudeCodeOnly(ctx)
 	case group.FieldFallbackGroupID:
@@ -26798,6 +26886,20 @@ func (m *GroupMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetModelPricing(v)
+		return nil
+	case group.FieldClaudeSubagentRoutingEnabled:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetClaudeSubagentRoutingEnabled(v)
+		return nil
+	case group.FieldClaudeCodeVersion:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetClaudeCodeVersion(v)
 		return nil
 	case group.FieldClaudeCodeOnly:
 		v, ok := value.(bool)
@@ -27613,6 +27715,12 @@ func (m *GroupMutation) ResetField(name string) error {
 		return nil
 	case group.FieldModelPricing:
 		m.ResetModelPricing()
+		return nil
+	case group.FieldClaudeSubagentRoutingEnabled:
+		m.ResetClaudeSubagentRoutingEnabled()
+		return nil
+	case group.FieldClaudeCodeVersion:
+		m.ResetClaudeCodeVersion()
 		return nil
 	case group.FieldClaudeCodeOnly:
 		m.ResetClaudeCodeOnly()

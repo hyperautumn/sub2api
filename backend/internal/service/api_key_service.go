@@ -70,6 +70,8 @@ type APIKeyUpdateFields struct {
 	Quota     bool
 	GroupID   bool
 	ExpiresAt bool
+	// RequireBoundGroup checks the persisted binding when enabling a managed key.
+	RequireBoundGroup bool
 	// QuotaUsed 仅供"重置配额用量"路径声明；常规计费走 IncrementQuotaUsed。
 	QuotaUsed bool
 	// RateLimits 覆盖 rate_limit_5h / _1d / _7d 三个阈值。
@@ -229,6 +231,8 @@ type CreateAPIKeyRequest struct {
 	RateLimit5h float64 `json:"rate_limit_5h"`
 	RateLimit1d float64 `json:"rate_limit_1d"`
 	RateLimit7d float64 `json:"rate_limit_7d"`
+
+	StartInactive bool `json:"-"` // Managed keys can be created without an entry group.
 }
 
 // UpdateAPIKeyRequest 更新API Key请求
@@ -250,6 +254,9 @@ type UpdateAPIKeyRequest struct {
 	RateLimit1d         *float64 `json:"rate_limit_1d"`
 	RateLimit7d         *float64 `json:"rate_limit_7d"`
 	ResetRateLimitUsage *bool    `json:"reset_rate_limit_usage"` // Reset all usage counters to 0
+
+	ClearGroup        bool `json:"-"` // Managed workspace unbinding.
+	RequireBoundGroup bool `json:"-"` // Managed keys must be bound before enabling.
 }
 
 func validateAPIKeyLimit(v float64) error {
@@ -444,7 +451,7 @@ func (s *APIKeyService) checkAPIKeyRateLimit(ctx context.Context, userID int64) 
 // checkAPIKeyCreateLimits 校验创建 API Key 的防滥用限制（对自定义与自动生成的 Key 一视同仁）。
 // 数量上限按未删除的 Key 计；创建次数按固定窗口累计，删除 Key 不返还次数，
 // 以阻断"删除后反复新建"的循环。Redis 出错时与自定义 Key 限流一致，不阻止用户操作。
-func (s *APIKeyService) checkAPIKeyCreateLimits(ctx context.Context, userID int64) error {
+func (s *APIKeyService) checkAPIKeyCreateLimits(ctx context.Context, userID int64, amount int) error {
 	if s.cfg == nil {
 		return nil
 	}
@@ -453,17 +460,28 @@ func (s *APIKeyService) checkAPIKeyCreateLimits(ctx context.Context, userID int6
 		if err != nil {
 			return fmt.Errorf("count api keys: %w", err)
 		}
-		if count >= int64(maxActive) {
+		if count+int64(amount) > int64(maxActive) {
 			return ErrAPIKeyCountExceeded
 		}
 	}
 	if maxPerHour := s.cfg.APIKeyCreate.MaxPerUserPerHour; maxPerHour > 0 && s.cache != nil {
-		count, err := s.cache.IncrementCreateCount(ctx, userID, apiKeyCreateCountWindow)
-		if err != nil {
+		if batch, ok := s.cache.(interface {
+			ReserveAPIKeyCreates(context.Context, int64, time.Duration, int, int) (bool, error)
+		}); ok && amount > 1 {
+			reserved, err := batch.ReserveAPIKeyCreates(ctx, userID, apiKeyCreateCountWindow, amount, maxPerHour)
+			if err == nil && !reserved {
+				return ErrAPIKeyCreateLimited
+			}
 			return nil
 		}
-		if count > int64(maxPerHour) {
-			return ErrAPIKeyCreateLimited
+		for range amount {
+			count, err := s.cache.IncrementCreateCount(ctx, userID, apiKeyCreateCountWindow)
+			if err != nil {
+				return nil
+			}
+			if count > int64(maxPerHour) {
+				return ErrAPIKeyCreateLimited
+			}
 		}
 	}
 	return nil
@@ -501,6 +519,23 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 	if err != nil {
 		return nil, fmt.Errorf("get user: %w", err)
 	}
+	apiKey, err := s.prepareAPIKey(ctx, user, req)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.checkAPIKeyCreateLimits(ctx, userID, 1); err != nil {
+		return nil, err
+	}
+	if err := s.apiKeyRepo.Create(ctx, apiKey); err != nil {
+		return nil, fmt.Errorf("create api key: %w", err)
+	}
+	s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
+	s.compileAPIKeyIPRules(apiKey)
+	return apiKey, nil
+}
+
+func (s *APIKeyService) prepareAPIKey(ctx context.Context, user *User, req CreateAPIKeyRequest) (*APIKey, error) {
+	userID := user.ID
 
 	// 验证 IP 白名单格式
 	if len(req.IPWhitelist) > 0 {
@@ -564,10 +599,6 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		}
 	}
 
-	if err := s.checkAPIKeyCreateLimits(ctx, userID); err != nil {
-		return nil, err
-	}
-
 	// 创建API Key记录
 	apiKey := &APIKey{
 		UserID:      userID,
@@ -584,18 +615,15 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		RateLimit7d: req.RateLimit7d,
 	}
 
+	if req.StartInactive {
+		apiKey.Status = StatusAPIKeyInactive
+	}
+
 	// Set expiration time if specified
 	if req.ExpiresInDays != nil && *req.ExpiresInDays > 0 {
 		expiresAt := time.Now().AddDate(0, 0, *req.ExpiresInDays)
 		apiKey.ExpiresAt = &expiresAt
 	}
-
-	if err := s.apiKeyRepo.Create(ctx, apiKey); err != nil {
-		return nil, fmt.Errorf("create api key: %w", err)
-	}
-
-	s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
-	s.compileAPIKeyIPRules(apiKey)
 
 	return apiKey, nil
 }
@@ -833,7 +861,10 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		fields.Name = true
 	}
 
-	if req.GroupID != nil {
+	if req.ClearGroup {
+		apiKey.GroupID = nil
+		fields.GroupID = true
+	} else if req.GroupID != nil {
 		// 验证分组权限
 		user, err := s.userRepo.GetByID(ctx, userID)
 		if err != nil {
@@ -923,6 +954,17 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		apiKey.Window1dStart = nil
 		apiKey.Window7dStart = nil
 		fields.RateLimitUsage = true
+	}
+
+	if req.ClearGroup {
+		apiKey.Status = StatusAPIKeyInactive
+	}
+	if req.RequireBoundGroup && apiKey.Status == StatusActive {
+		if apiKey.GroupID == nil {
+			return nil, ErrGroupNotAllowed
+		}
+		// A concurrent detach may have cleared the group after our read.
+		fields.RequireBoundGroup = !fields.GroupID && apiKey.Status != originalStatus
 	}
 
 	// 上面的自动复活分支可能改了 status，这里统一登记。
@@ -1039,6 +1081,18 @@ func (s *APIKeyService) IncrementUsage(ctx context.Context, keyID int64) error {
 		}
 		// 设置24小时过期
 		_ = s.cache.SetDailyUsageExpiry(ctx, cacheKey, 24*time.Hour)
+	}
+	return nil
+}
+
+// CheckManagedCustomer keeps workspace key operations restricted to customer accounts.
+func (s *APIKeyService) CheckManagedCustomer(ctx context.Context, userID int64) error {
+	user, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if user.IsAdmin() {
+		return ErrInsufficientPerms
 	}
 	return nil
 }

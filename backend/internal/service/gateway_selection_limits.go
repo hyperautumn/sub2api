@@ -161,6 +161,9 @@ func (s *GatewayService) gatewayAccountRequestLimit(ctx context.Context, account
 	if !s.isAccountSchedulableForRPM(ctx, account, false) {
 		return gatewayCandidateLimit{reason: "account_rpm"}
 	}
+	if policy := haikuPolicy(ctx, model); policy != nil {
+		model = policy.accountModel(ctx, account)
+	}
 	if !s.isAccountSchedulableForModelSelection(ctx, account, model) {
 		reset := time.Time{}
 		if remaining := account.GetRateLimitRemainingTimeWithContext(ctx, model); remaining > 0 {

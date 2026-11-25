@@ -221,8 +221,12 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 	// 执行请求
 	client := s.httpClientForUpstreamRequest(entry.client, req)
 	client = httpClientWithGrokAccessDeniedFallback(client)
+	req, observeIdentity := egresscapture.TraceIdentityHTTP(req, accountID, proxyURL, false)
 	req, capture := egresscapture.StartHTTP(req, accountID)
 	resp, err := doUpstreamRequest(client, req, s.upstreamDrainTimeout())
+	if observeIdentity != nil {
+		observeIdentity(resp, err)
+	}
 	capture.AttachHTTP(resp, err)
 	if err != nil {
 		s.recordOpenAIHTTP2Failure(profile, entry.protocolMode, entry.proxyKey, err)
@@ -268,7 +272,7 @@ func (s *httpUpstreamService) DoWithTLS(req *http.Request, proxyURL string, acco
 	}
 	proxyInfo := "direct"
 	if proxyURL != "" {
-		proxyInfo = proxyURL
+		proxyInfo = "configured"
 	}
 	slog.Debug("tls_fingerprint_enabled", "account_id", accountID, "target", targetHost, "proxy", proxyInfo, "profile", profile.Name)
 
@@ -284,8 +288,12 @@ func (s *httpUpstreamService) DoWithTLS(req *http.Request, proxyURL string, acco
 
 	client := s.httpClientForUpstreamRequest(entry.client, req)
 	client = httpClientWithGrokAccessDeniedFallback(client)
+	req, observeIdentity := egresscapture.TraceIdentityHTTP(req, accountID, proxyURL, false)
 	req, capture := egresscapture.StartHTTP(req, accountID)
 	resp, err := doUpstreamRequest(client, req, s.upstreamDrainTimeout())
+	if observeIdentity != nil {
+		observeIdentity(resp, err)
+	}
 	capture.AttachHTTP(resp, err)
 	if err != nil {
 		atomic.AddInt64(&entry.inFlight, -1)

@@ -461,3 +461,13 @@ func (s *UsageService) GetStatsWithFilters(ctx context.Context, filters usagesta
 	}
 	return stats, nil
 }
+
+func (s *UsageService) ApplyCustomerWorkspaceCharges(ctx context.Context, logs []UsageLog) error {
+	repo, ok := s.usageRepo.(interface {
+		ApplyCustomerWorkspaceCharges(context.Context, []UsageLog) error
+	})
+	if !ok {
+		return nil
+	}
+	return repo.ApplyCustomerWorkspaceCharges(ctx, logs)
+}

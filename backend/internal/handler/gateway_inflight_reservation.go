@@ -2,6 +2,12 @@ package handler
 
 import (
 	"context"
+	"errors"
+	"log/slog"
+	"time"
+
+	pkgerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -26,7 +32,8 @@ func requestMaxOutputTokens(body []byte) int {
 // tokenInflightEstimate 文本类请求的估算输入。
 func tokenInflightEstimate(model string, body []byte) service.InflightEstimateRequest {
 	return service.InflightEstimateRequest{
-		Model:     model,
+		Model:            model,
+		WorkspacePayload: body, WorkspaceContentType: "application/json",
 		BodyBytes: len(body),
 		MaxTokens: requestMaxOutputTokens(body),
 		Kind:      service.InflightEstimateToken,
@@ -71,6 +78,30 @@ func reserveInflightBalanceCtx(
 	subscription *service.UserSubscription,
 	req service.InflightEstimateRequest,
 ) (context.Context, func(), error) {
+	request, err := reserveCustomerWorkspace(ctx, estimator, apiKey, subscription, req)
+	if err != nil {
+		return ctx, inflightNoop, err
+	}
+	ctx = service.WithCustomerWorkspaceRequest(ctx, request)
+	balanceCtx, balanceDone, err := reserveBalanceOnly(ctx, billing, estimator, apiKey, subscription, req)
+	if err != nil {
+		request.HandlerDone()
+		return ctx, inflightNoop, err
+	}
+	return balanceCtx, func() {
+		request.HandlerDone()
+		balanceDone()
+	}, nil
+}
+
+func reserveBalanceOnly(
+	ctx context.Context,
+	billing *service.BillingCacheService,
+	estimator inflightReservationEstimator,
+	apiKey *service.APIKey,
+	subscription *service.UserSubscription,
+	req service.InflightEstimateRequest,
+) (context.Context, func(), error) {
 	if billing == nil || estimator == nil || apiKey == nil || apiKey.User == nil || !billing.InflightReservationEnabled() {
 		return ctx, inflightNoop, nil
 	}
@@ -92,6 +123,106 @@ func reserveInflightBalanceCtx(
 		return ctx, inflightNoop, nil
 	}
 	return service.WithInflightReservation(ctx, res), res.HandlerDone, nil
+}
+
+type workspaceModelResolver interface {
+	CustomerWorkspaceBillingModel(context.Context, *service.APIKey, string) string
+}
+
+func reserveCustomerWorkspace(
+	ctx context.Context,
+	estimator inflightReservationEstimator,
+	apiKey *service.APIKey,
+	subscription *service.UserSubscription,
+	req service.InflightEstimateRequest,
+) (*service.CustomerWorkspaceRequest, error) {
+	store := service.CustomerWorkspaceRepositoryFromContext(ctx)
+	if store == nil || apiKey == nil || apiKey.User == nil || apiKey.User.IsAdmin() || req.Model == "" {
+		return nil, nil
+	}
+	p, k, err := store.LoadCustomerWorkspace(ctx, apiKey.UserID, apiKey.ID)
+	if err != nil {
+		slog.Error("load customer workspace policy", "user_id", apiKey.UserID, "error", err)
+		return nil, service.ErrBillingServiceUnavailable
+	}
+	if !p.RequiresAdmission() && !k.RequiresAdmission() {
+		return nil, nil
+	}
+
+	public := req.Model
+	if model, ok := service.RequestedPublicModelFromContext(ctx); ok {
+		public = model
+	}
+	if !p.Allows(public) || !k.Allows(public) {
+		return nil, service.ErrCustomerWorkspaceModel
+	}
+	if len(req.WorkspacePayload) != 0 {
+		for _, candidate := range requestmodel.FromBodyCandidates("", req.WorkspaceContentType, req.WorkspacePayload) {
+			if !p.Allows(candidate) || !k.Allows(candidate) ||
+				service.CustomerWorkspaceModel(candidate) != service.CustomerWorkspaceModel(public) {
+				return nil, service.ErrCustomerWorkspaceModel
+			}
+		}
+	}
+	model := req.Model
+	if req.WorkspaceModel != "" {
+		model = req.WorkspaceModel
+	}
+	if req.HaikuPricing != nil {
+		// Customer entitlements and discounts use the public Haiku model, even
+		// when the quoted provider SKU is a regional Bedrock profile or Vertex ID.
+		if !p.Allows(model) || !k.Allows(model) {
+			return nil, service.ErrCustomerWorkspaceModel
+		}
+	} else if resolver, ok := estimator.(workspaceModelResolver); ok {
+		model = resolver.CustomerWorkspaceBillingModel(ctx, apiKey, model)
+	}
+	model = service.CustomerWorkspaceModel(model)
+	scopes := service.CustomerWorkspaceScopes(apiKey.User, apiKey.ID, model, p, k)
+	discount := p.DiscountFor(model)
+	if subscription != nil {
+		discount = nil
+	}
+	if len(scopes) == 0 {
+		return service.NewCustomerWorkspaceRequest(store, 0, discount), nil
+	}
+	admission := service.CustomerWorkspaceAdmission{UserID: apiKey.UserID, KeyID: apiKey.ID, Model: model, Scopes: scopes}
+	if req.Kind == service.InflightEstimateToken {
+		maxOutput := req.MaxTokens
+		if maxOutput <= 0 {
+			maxOutput = 8192
+		}
+		// Input JSON bytes are conservative for ordinary text. The billing
+		// recorder replaces the reservation with provider-reported usage.
+		admission.Tokens = int64(req.BodyBytes) + int64(maxOutput)
+	}
+	for _, scope := range scopes {
+		if scope.Limits.HasSpend() {
+			if estimator == nil {
+				return nil, service.ErrBillingServiceUnavailable
+			}
+			quote := req
+			quote.Model = model
+			cost, priced := estimator.EstimateInflightReservation(ctx, apiKey, quote)
+			if !priced {
+				return nil, service.ErrBillingServiceUnavailable
+			}
+			admission.Cost = service.QuantizeUsageBillingAmount(cost)
+			break
+		}
+	}
+	admitCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	id, err := store.AdmitCustomerWorkspace(admitCtx, admission)
+	if err != nil {
+		var appErr *pkgerrors.ApplicationError
+		if errors.As(err, &appErr) && appErr.Code == 429 {
+			return nil, err
+		}
+		slog.Error("reserve customer workspace quota", "user_id", apiKey.UserID, "error", err)
+		return nil, service.ErrBillingServiceUnavailable
+	}
+	return service.NewCustomerWorkspaceRequest(store, id, discount), nil
 }
 
 // grokMediaInflightEstimate 媒体生成请求的估算输入；状态/内容查询返回空模型（不预留：

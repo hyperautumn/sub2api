@@ -1117,6 +1117,9 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 					if clientDisconnected {
 						return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, nil
 					}
+					if ctx.Value(haikuForwardKey{}) == true && usage.hasObservedTokens() {
+						return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, err
+					}
 					return nil, err
 				}
 
@@ -1413,7 +1416,7 @@ func rewriteCacheCreationJSON(usageObj map[string]any, target string) bool {
 }
 
 func (s *GatewayService) resolveCacheTTLUsageOverrideTarget(ctx context.Context, account *Account) (string, bool) {
-	if account == nil {
+	if account == nil || ctx.Value(haikuForwardKey{}) == true {
 		return "", false
 	}
 	if account.IsCacheTTLOverrideEnabled() {

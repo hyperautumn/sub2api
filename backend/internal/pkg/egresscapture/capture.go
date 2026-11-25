@@ -1,5 +1,4 @@
-// Package egresscapture records upstream exchanges for one explicitly
-// enabled API key. It never sends body captures through application logging.
+// Package egresscapture records authenticated upstream exchanges in PostgreSQL.
 package egresscapture
 
 import (
@@ -24,72 +23,56 @@ import (
 )
 
 const (
-	maxBodyBytes = 16 << 20
-	maxInFlight  = 4
+	maxBodyBytes = 256 << 20
+	maxInFlight  = 128
 )
 
 type contextKey struct{}
 type attemptKey struct{}
 
 type recorder struct {
-	keyID int64
-	db    *sql.DB
-	slots chan struct{}
-	done  chan *Attempt
+	keyID     int64
+	allKeys   bool
+	retention time.Duration
+	db        *sql.DB
+	slots     chan struct{}
+	done      chan *Attempt
+	buffered  atomic.Int64
+}
+
+type captureScope struct {
+	recorder *recorder
+	keyID    int64
 }
 
 var active atomic.Pointer[recorder]
 
-// Configure leaves capture disabled unless the deployment names a positive key ID.
+// Configure supports all authenticated keys or the original single-key rollout.
 func Configure(db *sql.DB) {
 	keyID, err := strconv.ParseInt(strings.TrimSpace(os.Getenv("SUB2API_EGRESS_CAPTURE_API_KEY_ID")), 10, 64)
-	if err != nil || keyID <= 0 || db == nil {
+	allKeys, _ := strconv.ParseBool(strings.TrimSpace(os.Getenv("SUB2API_EGRESS_CAPTURE_ALL_KEYS")))
+	if db == nil || (!allKeys && (err != nil || keyID <= 0)) {
 		return
 	}
-	r := &recorder{keyID: keyID, db: db, slots: make(chan struct{}, maxInFlight), done: make(chan *Attempt, maxInFlight)}
+	hours, err := strconv.ParseInt(strings.TrimSpace(os.Getenv("SUB2API_EGRESS_CAPTURE_RETENTION_HOURS")), 10, 32)
+	if err != nil || hours <= 0 {
+		hours = 24
+	}
+	r := &recorder{keyID: keyID, allKeys: allKeys, retention: time.Duration(hours) * time.Hour,
+		db: db, slots: make(chan struct{}, maxInFlight), done: make(chan *Attempt, maxInFlight)}
 	if active.CompareAndSwap(nil, r) {
 		go r.run()
-		logger.L().Info("egress_payload_capture_enabled", zap.Int64("api_key_id", keyID))
+		logger.L().Info("egress_payload_capture_enabled", zap.Bool("all_keys", allKeys), zap.Int64("api_key_id", keyID), zap.Int64("retention_hours", hours))
 	}
 }
 
 // WithVerifiedKey must only run after normal API-key authentication succeeds.
 func WithVerifiedKey(req *http.Request, keyID int64) *http.Request {
 	r := active.Load()
-	if r == nil || r.keyID != keyID {
+	if r == nil || keyID <= 0 || (!r.allKeys && r.keyID != keyID) {
 		return req
 	}
-	return req.WithContext(context.WithValue(req.Context(), contextKey{}, r))
-}
-
-type collected struct {
-	mu       sync.Mutex
-	body     []byte
-	total    int64
-	complete bool
-}
-
-func (b *collected) add(p []byte) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.total += int64(len(p))
-	if b.total <= maxBodyBytes {
-		b.body = append(b.body, p...)
-	} else {
-		b.body = nil
-	}
-}
-
-func (b *collected) markComplete() {
-	b.mu.Lock()
-	b.complete = true
-	b.mu.Unlock()
-}
-
-func (b *collected) snapshot(expected int64) ([]byte, int64, bool) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.body, b.total, b.complete || (expected >= 0 && b.total == expected)
+	return req.WithContext(context.WithValue(req.Context(), contextKey{}, captureScope{recorder: r, keyID: keyID}))
 }
 
 type captureBody struct {
@@ -124,6 +107,7 @@ type Attempt struct {
 	owner          *recorder
 	once           sync.Once
 	started        time.Time
+	apiKeyID       int64
 	accountID      int64
 	gatewayID      string
 	clientID       string
@@ -143,7 +127,7 @@ func begin(ctx context.Context, accountID int64, method string, target *url.URL,
 	if target == nil || accountID <= 0 {
 		return nil
 	}
-	r, ok := ctx.Value(contextKey{}).(*recorder)
+	scope, ok := ctx.Value(contextKey{}).(captureScope)
 	if !ok {
 		return nil
 	}
@@ -152,17 +136,20 @@ func begin(ctx context.Context, accountID int64, method string, target *url.URL,
 	if gatewayID == "" && clientID == "" {
 		return nil
 	}
+	r := scope.recorder
 	select {
 	case r.slots <- struct{}{}:
 	default:
+		logger.L().Warn("egress_payload_capture_queue_full", zap.Int64("api_key_id", scope.keyID), zap.String("request_id", gatewayID), zap.Int64("account_id", accountID))
 		return nil
 	}
 	a := &Attempt{
-		owner: r, started: time.Now(), accountID: accountID, gatewayID: gatewayID, clientID: clientID,
+		owner: r, apiKeyID: scope.keyID, started: time.Now(), accountID: accountID, gatewayID: gatewayID, clientID: clientID,
 		method: method, requestSize: -1, responseSize: -1,
-		requestHeader: headers.Clone(),
+		requestHeader: captureHeaders(headers, r.allKeys),
+		request:       collected{owner: r}, response: collected{owner: r},
 	}
-	a.endpoint = target.String()
+	a.endpoint = captureURL(target, r.allKeys)
 	return a
 }
 
@@ -187,10 +174,9 @@ func StartHTTP(req *http.Request, accountID int64) (*http.Request, *Attempt) {
 	}
 	if req.GetBody != nil {
 		if body, err := req.GetBody(); err == nil {
-			data, readErr := io.ReadAll(io.LimitReader(body, maxBodyBytes+1))
+			_, readErr := io.Copy(&a.request, body)
 			_ = body.Close()
-			a.request.add(data)
-			if readErr == nil && len(data) <= maxBodyBytes {
+			if readErr == nil {
 				a.request.markComplete()
 			}
 			return req, a
@@ -215,7 +201,7 @@ func (a *Attempt) AttachHTTP(resp *http.Response, err error) {
 		return
 	}
 	a.status = resp.StatusCode
-	a.responseHeader = resp.Header.Clone()
+	a.responseHeader = captureHeaders(resp.Header, a.owner.allKeys)
 	a.responseSize = resp.ContentLength
 	if resp.Body == nil || resp.Body == http.NoBody {
 		a.response.markComplete()
@@ -248,10 +234,15 @@ func (r *recorder) run() {
 }
 
 func (r *recorder) save(a *Attempt) {
-	req, requSize, reqComplete := a.request.snapshot(a.requestSize)
-	res, respSize, respComplete := a.response.snapshot(a.responseSize)
-	request := describeBody(req, requSize, reqComplete, a.requestHeader)
-	response := describeBody(res, respSize, respComplete, a.responseHeader)
+	defer a.request.release()
+	defer a.response.release()
+	request := a.request.describe(a.requestSize, a.requestHeader)
+	response := a.response.describe(a.responseSize, a.responseHeader)
+	if a.request.reason != "" || a.response.reason != "" {
+		logger.L().Warn("egress_payload_capture_incomplete", zap.String("request_id", a.gatewayID),
+			zap.Int64("api_key_id", a.apiKeyID), zap.Int64("account_id", a.accountID),
+			zap.String("request_capture_error", a.request.reason), zap.String("response_capture_error", a.response.reason))
+	}
 	requestJSON, reqErr := json.Marshal(request)
 	responseJSON, respErr := json.Marshal(response)
 	if reqErr != nil || respErr != nil {
@@ -260,14 +251,14 @@ func (r *recorder) save(a *Attempt) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_, err := r.db.ExecContext(ctx, `INSERT INTO grafana_sub2api.egress_payloads
-		(created_at, gateway_id, client_id, api_key_id, account_id, method, url, status_code, failure,
+		(created_at, expires_at, gateway_id, client_id, api_key_id, account_id, method, url, status_code, failure,
 		 request_json, response_json)
-		VALUES ($1, NULLIF($2,''), NULLIF($3,''), $4, $5, $6, $7, NULLIF($8,0), NULLIF($9,''),
-		        $10::jsonb, $11::jsonb)`,
-		a.started, a.gatewayID, a.clientID, r.keyID, a.accountID, a.method, a.endpoint, a.status, a.failure,
+		VALUES ($1, $2, NULLIF($3,''), NULLIF($4,''), $5, $6, $7, $8, NULLIF($9,0), NULLIF($10,''),
+		        $11::jsonb, $12::jsonb)`,
+		a.started, a.started.Add(r.retention), a.gatewayID, a.clientID, a.apiKeyID, a.accountID, a.method, a.endpoint, a.status, a.failure,
 		string(requestJSON), string(responseJSON))
 	if err != nil {
 		// The error text or statement parameters may contain payload fragments.
-		logger.L().Warn("egress_payload_capture_persist_failed")
+		logger.L().Warn("egress_payload_capture_persist_failed", zap.String("request_id", a.gatewayID), zap.Int64("api_key_id", a.apiKeyID), zap.Int64("account_id", a.accountID))
 	}
 }

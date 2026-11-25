@@ -31,6 +31,32 @@ type rateLimitAccountRepoStub struct {
 	tempErr                error
 }
 
+func TestAccountTestService_ClaudeOAuth401RecordsRevocationOnFirstResponse(t *testing.T) {
+	account := &Account{
+		ID:          4,
+		Platform:    PlatformAnthropic,
+		Type:        AccountTypeOAuth,
+		Credentials: map[string]any{"access_token": "test-token", "refresh_token": "test-refresh"},
+	}
+	upstream := &queuedHTTPUpstream{responses: []*http.Response{
+		newJSONResponse(http.StatusUnauthorized, `{"error":{"type":"authentication_error","message":"OAuth access token has been revoked."}}`),
+	}}
+	repo := &rateLimitAccountRepoStub{}
+	svc := &AccountTestService{
+		accountRepo:      repo,
+		httpUpstream:     upstream,
+		rateLimitService: NewRateLimitService(repo, nil, &config.Config{}, nil, nil),
+	}
+	ctx, recorder := newTestContext()
+
+	require.Error(t, svc.testClaudeAccountConnection(ctx, account, ""))
+	require.Len(t, upstream.requests, 1)
+	require.Equal(t, 1, repo.tempCalls)
+	require.Equal(t, account.ID, repo.lastTempID)
+	require.Equal(t, "OAuth 401: OAuth access token has been revoked.", repo.lastTempReason)
+	require.Contains(t, recorder.Body.String(), "OAuth access token has been revoked")
+}
+
 func (r *rateLimitAccountRepoStub) SetError(ctx context.Context, id int64, errorMsg string) error {
 	r.setErrorCalls++
 	r.lastErrorID = id

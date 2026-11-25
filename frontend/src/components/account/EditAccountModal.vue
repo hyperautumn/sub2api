@@ -874,6 +874,11 @@
         </div>
       </div>
 
+      <AnthropicOAuthModelInventory
+        v-if="isAnthropicOAuthAccount"
+        v-model="anthropicOAuthModels"
+      />
+
       <!-- OpenAI/Grok OAuth Model Mapping (OAuth 类型没有 apikey 容器，需要独立的模型映射区域) -->
       <div
         v-if="(account.platform === 'openai' || account.platform === 'grok') && account.type === 'oauth'"
@@ -3234,6 +3239,8 @@
             </div>
             <button
               type="button"
+              :aria-label="t('admin.accounts.quotaControl.customBaseUrl.label')"
+              :aria-pressed="customBaseUrlEnabled"
               @click="customBaseUrlEnabled = !customBaseUrlEnabled"
               :class="[
                 'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
@@ -3255,6 +3262,18 @@
               class="input"
               :placeholder="t('admin.accounts.quotaControl.customBaseUrl.urlHint')"
             />
+            <label class="input-label mt-3" for="relay-token-audience">{{ t('admin.accounts.quotaControl.customBaseUrl.audience') }}</label>
+            <input
+              id="relay-token-audience"
+              v-model="relayTokenAudience"
+              class="input"
+              type="text"
+              inputmode="url"
+              spellcheck="false"
+              placeholder="https://gateway.example"
+              aria-describedby="relay-token-audience-hint"
+            />
+            <p id="relay-token-audience-hint" class="input-hint">{{ t('admin.accounts.quotaControl.customBaseUrl.audienceHint') }}</p>
           </div>
         </div>
       </div>
@@ -3427,6 +3446,7 @@ import Icon from '@/components/icons/Icon.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
 import ProxyAdBanner from '@/components/common/ProxyAdBanner.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
+import AnthropicOAuthModelInventory from './AnthropicOAuthModelInventory.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
 import GrokModelDiagnosticsPanel from '@/components/account/GrokModelDiagnosticsPanel.vue'
 import QuotaLimitCard from '@/components/account/QuotaLimitCard.vue'
@@ -3842,6 +3862,10 @@ const modelMappings = ref<ModelMapping[]>([])
 const openAICompactModelMappings = ref<ModelMapping[]>([])
 const modelRestrictionMode = ref<'whitelist' | 'mapping'>('whitelist')
 const allowedModels = ref<string[]>([])
+const isAnthropicOAuthAccount = computed(() =>
+  props.account?.platform === 'anthropic' && (props.account.type === 'oauth' || props.account.type === 'setup-token')
+)
+const anthropicOAuthModels = ref<Record<string, unknown>>()
 const DEFAULT_POOL_MODE_RETRY_COUNT = 3
 const MAX_POOL_MODE_RETRY_COUNT = 10
 const DEFAULT_POOL_MODE_RETRY_STATUS_CODES = [401, 403, 429]
@@ -4156,6 +4180,7 @@ const cacheTTLOverrideEnabled = ref(false)
 const cacheTTLOverrideTarget = ref<string>('5m')
 const customBaseUrlEnabled = ref(false)
 const customBaseUrl = ref('')
+const relayTokenAudience = ref('')
 
 // OpenAI 自动透传开关（OAuth/API Key）
 const openaiPassthroughEnabled = ref(false)
@@ -5021,6 +5046,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
             : 'https://api.anthropic.com'
     editBaseUrl.value = platformDefaultUrl
 
+    anthropicOAuthModels.value = newAccount.credentials?.model_mapping as Record<string, unknown> | undefined
     // Load model mappings for OpenAI/Grok OAuth accounts
     if ((newAccount.platform === 'openai' || newAccount.platform === 'grok') && newAccount.credentials) {
       const oauthCredentials = newAccount.credentials as Record<string, unknown>
@@ -5392,6 +5418,7 @@ function loadQuotaControlSettings(account: Account) {
   cacheTTLOverrideTarget.value = '5m'
   customBaseUrlEnabled.value = false
   customBaseUrl.value = ''
+  relayTokenAudience.value = ''
 
   // Remaining quota control settings only apply to Anthropic accounts
   if (account.platform !== 'anthropic') {
@@ -5444,10 +5471,24 @@ function loadQuotaControlSettings(account: Account) {
     cacheTTLOverrideTarget.value = account.cache_ttl_override_target || '5m'
   }
 
+  const audience = account.credentials?.token_audience
+  relayTokenAudience.value = typeof audience === 'string' ? audience : ''
   // Load custom base URL setting
   if (account.custom_base_url_enabled === true) {
     customBaseUrlEnabled.value = true
     customBaseUrl.value = account.custom_base_url || ''
+  }
+}
+
+function matchesRelayAudience(audience: string, baseURL: string): boolean {
+  try {
+    const relay = new URL(baseURL)
+    // Preserve an explicit :443; the gateway matches the configured host and port.
+    const origin = baseURL.match(/^https:\/\/[^/?#]+/i)?.[0]
+    return relay.protocol === 'https:' && !relay.username && !relay.password && !relay.search && !relay.hash
+      && !!origin && audience.toLowerCase() === origin.toLowerCase()
+  } catch {
+    return false
   }
 }
 
@@ -5964,7 +6005,7 @@ const handleSubmit = async () => {
 
       updatePayload.credentials = newCredentials
     } else {
-      // For oauth/setup-token types, only update intercept_warmup_requests if changed
+      // OAuth and setup-token credentials retain their existing settings.
       const currentCredentials = (props.account.credentials as Record<string, unknown>) || {}
       const newCredentials: Record<string, unknown> = { ...currentCredentials }
 
@@ -5974,6 +6015,25 @@ const handleSubmit = async () => {
         return
       }
 
+      if (isAnthropicOAuthAccount.value) {
+        if (anthropicOAuthModels.value !== undefined) newCredentials.model_mapping = anthropicOAuthModels.value
+        const previousAudience = typeof currentCredentials.token_audience === 'string' ? currentCredentials.token_audience : ''
+        const relayURL = customBaseUrl.value.trim()
+        const relayEnabled = customBaseUrlEnabled.value && !!relayURL
+        const audienceChanged = relayTokenAudience.value !== previousAudience
+        const audience = relayTokenAudience.value.trim()
+        const relayChanged = relayURL !== (props.account.custom_base_url || '')
+        if (relayEnabled && (audienceChanged || relayChanged) && audience && !matchesRelayAudience(audience, relayURL)) {
+          appStore.showError(t('admin.accounts.quotaControl.customBaseUrl.audienceInvalid'))
+          return
+        }
+        if (relayEnabled && audienceChanged) {
+          newCredentials.token_audience = audience
+        } else if (!relayEnabled && props.account.custom_base_url_enabled && previousAudience) {
+          // Sending an empty value also clears it when this is the only public credential.
+          newCredentials.token_audience = ''
+        }
+      }
       updatePayload.credentials = newCredentials
     }
 

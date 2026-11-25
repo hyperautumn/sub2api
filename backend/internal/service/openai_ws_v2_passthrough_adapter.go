@@ -871,17 +871,21 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	var upstreamConn openAIWSClientConn
 	statusCode := 0
 	var handshakeHeaders http.Header
+	var identityRoute egresscapture.NetworkRoute
 	for {
 		headers, err = s.refreshOpenAIAgentIdentityHeaders(ctx, account, headers)
 		if err != nil {
 			return fmt.Errorf("refresh ws authentication headers: %w", err)
 		}
 		dialCtx, cancelDial := context.WithTimeout(ctx, s.openAIWSDialTimeout())
+		dialCtx, trace := egresscapture.TraceNetworkRoute(dialCtx, wsURL, proxyURL, true)
 		upstreamConn, statusCode, handshakeHeaders, err = dialer.Dial(dialCtx, wsURL, headers, proxyURL)
 		cancelDial()
 		if err == nil {
+			identityRoute = trace.Snapshot()
 			break
 		}
+		egresscapture.LogIdentityWebSocketDialFailure(ctx, account.ID, wsURL, headers, handshakeHeaders, statusCode, trace, err)
 		var handshakeErr *openAIWSHandshakeError
 		responseBody := []byte(nil)
 		if errors.As(err, &handshakeErr) && handshakeErr != nil {
@@ -922,10 +926,11 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	if !ok {
 		return errors.New("openai ws passthrough upstream connection does not support frame relay")
 	}
-	if egresscapture.CaptureEnabled(ctx) {
+	if egresscapture.CaptureEnabled(ctx) || egresscapture.IdentityEnabled(ctx) {
 		observer := &openAIWSPayloadCaptureConn{
 			FrameConn: upstreamFrameConn, requestCtx: ctx, accountID: account.ID,
 			url: wsURL, headers: headers, handshake: handshakeHeaders,
+			identityHeaders: egresscapture.SnapshotIdentityHeaders(headers), identityRoute: identityRoute,
 		}
 		upstreamFrameConn = observer
 		defer observer.finish(nil)
@@ -991,6 +996,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			}
 			eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
 			isResponseCreate := eventType == "response.create"
+			originalIdentityFrame := payload
 			responseCreateAt := time.Time{}
 			acceptedTurn := false
 			if isResponseCreate {
@@ -1120,6 +1126,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			//     覆盖（Store(nil)），因为 OpenAI 上游对该帧实际不传
 			//     service_tier 时按 default 处理，billing 应如实反映。
 			if policyErr == nil && blocked == nil && isResponseCreate {
+				egresscapture.AdvanceWebSocketIdentity(ctx, originalIdentityFrame)
 				usageMeta.updateFromResponseCreate(out, model, requestModelForThisFrame)
 				_, actualModel := usageMeta.turnModels(requestModelForThisFrame)
 				SetOpsUpstreamModel(c, actualModel)

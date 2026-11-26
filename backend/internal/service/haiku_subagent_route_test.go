@@ -118,7 +118,7 @@ func TestHaikuSubagentPrepareAndForward(t *testing.T) {
 	require.False(t, gjson.GetBytes(upstream.lastBody, "fallbacks").Exists())
 	lines := strings.Split(gjson.GetBytes(upstream.lastBody, "system.0.text").Str, "\n")
 	require.Len(t, lines, 2)
-	require.Equal(t, "x-anthropic-billing-header: cc_is_subagent=true; cch=2cf24;", lines[0])
+	require.Equal(t, "x-anthropic-billing-header: cc_is_subagent=true; cch=2cf24; cc_entrypoint=cli;", lines[0])
 	require.Equal(t, "keep same block", lines[1])
 	require.Equal(t, "keep next block", gjson.GetBytes(upstream.lastBody, "system.1.text").Str)
 	require.NotContains(t, string(upstream.lastBody), "cch=opaque")
@@ -186,7 +186,7 @@ func TestHaikuSubagentStreamingUsesProviderReportedUsage(t *testing.T) {
 	require.Equal(t, 3, result.Usage.CacheReadInputTokens)
 	require.Equal(t, 4, result.Usage.CacheCreationInputTokens)
 	require.Contains(t, rec.Body.String(), "msg_test")
-	require.Equal(t, "x-anthropic-billing-header: cc_is_subagent=true; cch=2cf24;", gjson.GetBytes(upstream.lastBody, "system.0.text").Str)
+	require.Equal(t, "x-anthropic-billing-header: cc_is_subagent=true; cch=2cf24; cc_entrypoint=cli;", gjson.GetBytes(upstream.lastBody, "system.0.text").Str)
 }
 
 func TestHaikuSubagentUnmarkedContentHash(t *testing.T) {
@@ -220,12 +220,12 @@ func TestHaikuSubagentUnmarkedContentHash(t *testing.T) {
 			system := gjson.GetBytes(upstream.lastBody, "system").Array()
 			if tc.wantHash {
 				require.Len(t, system, 2)
-				require.Equal(t, "x-anthropic-billing-header: cch=2cf24;", system[0].Get("text").Str)
+				require.Equal(t, "x-anthropic-billing-header: cc_entrypoint=cli; cch=2cf24;", system[0].Get("text").Str)
 			} else {
 				require.Len(t, system, 1)
+				require.NotContains(t, string(upstream.lastBody), "cc_entrypoint")
 			}
 			require.Equal(t, "user instructions", system[len(system)-1].Get("text").Str)
-			require.NotContains(t, string(upstream.lastBody), "cc_entrypoint")
 			require.NotContains(t, string(upstream.lastBody), "cc_version")
 			require.Empty(t, getHeaderRaw(upstream.lastReq.Header, "x-app"))
 		})
@@ -285,9 +285,9 @@ func TestHaikuSubagentProviderTransports(t *testing.T) {
 			require.Equal(t, tc.provider, result.UpstreamModel)
 			require.Equal(t, "provider-response", result.UpstreamResponseModel)
 			require.Equal(t, 4, result.Usage.CacheCreation1hTokens)
-			require.Equal(t, "x-anthropic-billing-header: cc_is_subagent=true; cc_version=2.1.37.a74; cch=185f8;", gjson.GetBytes(up.lastBody, "system.0.text").Str)
+			require.Equal(t, "x-anthropic-billing-header: cc_is_subagent=true; cc_version=2.1.37.a74; cch=185f8; cc_entrypoint=cli;", gjson.GetBytes(up.lastBody, "system.0.text").Str)
 			if tc.native {
-				require.Equal(t, strings.NewReplacer("cch=opaque;", "cch=185f8;", "cc_version=2.1.37.old;", "cc_version=2.1.37.a74;").Replace(incoming), string(up.lastBody))
+				require.Equal(t, strings.NewReplacer("cch=opaque;", "cch=185f8; cc_entrypoint=cli;", "cc_version=2.1.37.old;", "cc_version=2.1.37.a74;").Replace(incoming), string(up.lastBody))
 				require.Equal(t, "Sub2API", getHeaderRaw(up.lastReq.Header, "user-agent"))
 				if tc.name == "private Messages bearer" {
 					require.Equal(t, "upstream.example", up.lastReq.URL.Host)
@@ -405,6 +405,6 @@ func TestHaikuSubagentAttributionCheckedAfterWireTransforms(t *testing.T) {
 	_, err = svc.Forward(context.Background(), c, &a, attempt)
 	require.NoError(t, err)
 	require.False(t, gjson.GetBytes(up.lastBody, "context_management").Exists())
-	require.Equal(t, "x-anthropic-billing-header: cc_is_subagent=true; cch=8f434;", gjson.GetBytes(up.lastBody, "system.0.text").Str)
+	require.Equal(t, "x-anthropic-billing-header: cc_is_subagent=true; cch=8f434; cc_entrypoint=cli;", gjson.GetBytes(up.lastBody, "system.0.text").Str)
 	require.Equal(t, "keep me", gjson.GetBytes(up.lastBody, "system.1.text").Str)
 }

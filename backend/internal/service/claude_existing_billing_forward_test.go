@@ -62,12 +62,18 @@ func TestForwardExistingClaudeBillingWithSubagentRoutingDisabled(t *testing.T) {
 			require.Equal(t, instruction, gjson.GetBytes(plain.lastBody, "system.0.text").Str)
 			require.NotContains(t, string(plain.lastBody), "cch=")
 
+			const cliBilling = "x-anthropic-billing-header: cc_entrypoint=cli;"
+			cli := forward(cliBilling)
+			cliText := gjson.GetBytes(cli.lastBody, "system.0.text").Str
+			require.Equal(t, cliBilling+" cch=185f8;", cliText)
+
 			withBilling := forward(billing + "\n" + instruction)
 			blocks := gjson.GetBytes(withBilling.lastBody, "system").Array()
 			require.Len(t, blocks, 1)
 			lines := strings.Split(blocks[0].Get("text").Str, "\n")
 			require.Len(t, lines, 2)
-			require.Contains(t, lines[0], "cc_entrypoint=claude-desktop-3p;")
+			require.Contains(t, lines[0], "cc_entrypoint=cli;")
+			require.NotContains(t, lines[0], "cc_entrypoint=claude-desktop-3p;")
 			require.Contains(t, lines[0], "cc_prompt_id=fixture-prompt;")
 			require.Contains(t, lines[0], "cch=185f8;")
 			require.Equal(t, instruction, lines[1])

@@ -27,6 +27,9 @@ func TestFinishClaudeWireBodyBillingIndependentOfSubagentRouting(t *testing.T) {
 			require.Equal(t, string(want), string(got))
 			require.Contains(t, string(got), "cch=fa690;")
 			require.Contains(t, string(got), "cc_version=2.1.37.0d9;")
+			require.Contains(t, string(got), "cc_entrypoint=cli;")
+			require.NotContains(t, string(got), "cc_entrypoint=claude-desktop-3p;")
+			require.NotContains(t, string(got), "cc_entrypoint=other;")
 			if strings.Contains(system, "cc_prompt_id") {
 				require.Contains(t, string(got), "cc_prompt_id=keep-id;")
 			}
@@ -108,7 +111,8 @@ func TestFinalizeClaudeClientAttributionRecomputesContentHash(t *testing.T) {
 	const original = `{ "model":"opus","system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=2.1.331.test; cch=client-value; cc_prev_req=previous; x_cch=keep; extra=cch=value;","cache_control":{"type":"ephemeral"}},{"type":"text","text":"keep this"},{"type":"text","text":"earlier\n  x-anthropic-billing-header: cch=old;\nlater"}],"messages":[{"role":"user","content":"hey"}]}`
 	want := strings.ReplaceAll(original, "cch=client-value", "cch=fa690")
 	want = strings.ReplaceAll(want, "cc_version=2.1.331.test", "cc_version=2.1.331.49f")
-	want = strings.ReplaceAll(want, "cch=old;", "cch=fa690;")
+	want = strings.ReplaceAll(want, "extra=cch=value;", "extra=cch=value; cc_entrypoint=cli;")
+	want = strings.ReplaceAll(want, "cch=old;", "cch=fa690; cc_entrypoint=cli;")
 	body, err := finalizeClaudeClientAttribution([]byte(original))
 	require.NoError(t, err)
 	require.Equal(t, want, string(body))
@@ -151,19 +155,19 @@ func TestFinalizeClaudeClientAttributionAddsMissingHash(t *testing.T) {
 				require.NoError(t, err)
 				out, err := finalizeClaudeClientAttribution(body)
 				require.NoError(t, err)
-				require.Equal(t, tc.want, gjson.GetBytes(out, path).Str)
+				require.Equal(t, tc.want+" cc_entrypoint=cli;", gjson.GetBytes(out, path).Str)
 			})
 		}
 	}
 }
 
-func TestFinalizeClaudeClientAttributionAddsOnlyContentHashBlock(t *testing.T) {
+func TestFinalizeClaudeClientAttributionAddsEntrypointAndContentHashBlock(t *testing.T) {
 	for _, system := range []string{"", `,"system":null`, `,"system":[]`, `,"system":""`, `,"system":"instructions"`, `,"system":[ {"type":"text", "text":"keep", "opaque":9007199254740993} ]`} {
 		body := []byte(`{"messages":[{"role":"user","content":"hey"}]` + system + `}`)
 		out, err := finalizeClaudeClientAttribution(body)
 		require.NoError(t, err)
 		block := gjson.GetBytes(out, "system.0")
-		require.JSONEq(t, `{"type":"text","text":"x-anthropic-billing-header: cch=fa690;"}`, block.Raw)
+		require.JSONEq(t, `{"type":"text","text":"x-anthropic-billing-header: cc_entrypoint=cli; cch=fa690;"}`, block.Raw)
 		if original := gjson.GetBytes(body, "system"); original.IsArray() && len(original.Array()) > 0 {
 			require.Equal(t, original.Get("0").Raw, gjson.GetBytes(out, "system.1").Raw)
 		} else if original.Type == gjson.String && original.Str != "" {
@@ -190,7 +194,7 @@ func TestFinalizeClaudeClientAttributionPreservesUnrelatedText(t *testing.T) {
 	out, err = finalizeClaudeClientAttribution(unicodePrefix)
 	require.NoError(t, err)
 	require.Len(t, gjson.GetBytes(out, "system").Array(), 1)
-	require.Equal(t, "x-anthropic-billing-header: cc_prev_req=keep; cch=fa690;", gjson.GetBytes(out, "system.0.text").Str)
+	require.Equal(t, "x-anthropic-billing-header: cc_prev_req=keep; cch=fa690; cc_entrypoint=cli;", gjson.GetBytes(out, "system.0.text").Str)
 }
 
 func TestFinalizeClaudeClientAttributionPatchesOnlyMatchingTextOffsets(t *testing.T) {
@@ -202,12 +206,40 @@ func TestFinalizeClaudeClientAttributionPatchesOnlyMatchingTextOffsets(t *testin
 	], "messages" : [{"role":"user","content":"hey"}] }`
 	const want = leading + `{ "sample":9007199254740993, "system" : [
 		{"type":"text","text":"ordinary"},
-		{ "type":"text", "text" : "before\r\n  x-anthropic-billing-header: cch=fa690; cc_prev_req=keep; x_cch=untouched; note=cch=keep;\r\nafter" },
-		{"text":"x-anthropic-billing-header: cch=fa690;", "type":"text", "cache_control": { "type": "ephemeral" }}
+		{ "type":"text", "text" : "before\r\n  x-anthropic-billing-header: cch=fa690; cc_prev_req=keep; x_cch=untouched; note=cch=keep; cc_entrypoint=cli;\r\nafter" },
+		{"text":"x-anthropic-billing-header: cch=fa690; cc_entrypoint=cli;", "type":"text", "cache_control": { "type": "ephemeral" }}
 	], "messages" : [{"role":"user","content":"hey"}] }`
 	body, err := finalizeClaudeClientAttribution([]byte(original))
 	require.NoError(t, err)
 	require.Equal(t, want, string(body))
+}
+
+func TestFinalizeClaudeClientAttributionNormalizesEntrypoint(t *testing.T) {
+	for _, entry := range []string{
+		"cc_entrypoint=claude-desktop-3p;",
+		"cc_entrypoint=cli;",
+		"cc_entrypoint=;",
+		"cc_entrypoint;",
+		"",
+		"cc_entrypoint=cli; cc_entrypoint=claude-desktop-3p;",
+		"cc_entrypoint = other; cc_entrypoint=cli;",
+	} {
+		t.Run(entry, func(t *testing.T) {
+			line := "x-anthropic-billing-header: " + entry + " cc_prompt_id=keep; cc_prev_req=previous; cch=old;"
+			body, err := sjson.Set(`{"messages":[{"role":"user","content":"hey"}]}`, "system", line)
+			require.NoError(t, err)
+			out, err := finalizeClaudeClientAttribution([]byte(body))
+			require.NoError(t, err)
+			text := gjson.GetBytes(out, "system").Str
+			require.Equal(t, 1, strings.Count(text, "cc_entrypoint="))
+			require.Contains(t, text, "cc_entrypoint=cli;")
+			require.Contains(t, text, "cc_prompt_id=keep; cc_prev_req=previous;")
+			require.Contains(t, text, "cch=fa690;")
+			retry, err := finalizeClaudeClientAttribution(out)
+			require.NoError(t, err)
+			require.Equal(t, out, retry)
+		})
+	}
 }
 
 func TestFinalizeClaudeClientAttributionRefusesAmbiguousRewrite(t *testing.T) {

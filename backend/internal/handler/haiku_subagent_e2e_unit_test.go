@@ -123,7 +123,7 @@ func verifyHaikuFailoverBill(t *testing.T, provider string) {
 		}
 		require.False(t, gjson.Get(sent.body, "fallbacks").Exists())
 		require.Len(t, gjson.Get(sent.body, "system").Array(), 2)
-		require.Equal(t, "x-anthropic-billing-header: cc_is_subagent=true; cc_prev_req=previous; cc_version=2.1.37.d86; cch=e2683;", gjson.Get(sent.body, "system.0.text").String())
+		require.Equal(t, "x-anthropic-billing-header: cc_is_subagent=true; cc_prev_req=previous; cc_version=2.1.37.d86; cch=e2683; cc_entrypoint=cli;", gjson.Get(sent.body, "system.0.text").String())
 		require.Equal(t, "Keep the invoice short.", gjson.Get(sent.body, "system.1.text").String())
 		require.Len(t, sent.reservations, 1, "only the current attempt may hold a reservation")
 	}

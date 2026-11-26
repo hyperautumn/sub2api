@@ -138,8 +138,8 @@ func hasClaudeBillingAttribution(body []byte) bool {
 	return found
 }
 
-// finalizeClaudeClientAttribution refreshes billing content and version hashes
-// using the first user message's text and the reported base version.
+// finalizeClaudeClientAttribution normalizes the outgoing billing entrypoint
+// and refreshes hashes using the first user text and reported base version.
 func finalizeClaudeClientAttribution(outbound []byte) ([]byte, error) {
 	// outbound remains immutable while these JSON views are in use.
 	root := gjson.Parse(openAIWSPayloadStringView(outbound))
@@ -194,9 +194,9 @@ func finalizeClaudeClientAttribution(outbound []byte) ([]byte, error) {
 		return outbound, nil
 	}
 
-	// A missing billing block gets only the content hash. All other metadata
-	// remains supplied by its existing owner.
-	billing := gjson.AppendJSONString([]byte(`[{"type":"text","text":`), claudeBillingHeaderPrefix+" cch="+contentHash+";")
+	// A newly created billing block uses the same entrypoint as existing blocks.
+	// Other optional metadata remains supplied by its existing owner.
+	billing := gjson.AppendJSONString([]byte(`[{"type":"text","text":`), claudeBillingHeaderPrefix+" cc_entrypoint=cli; cch="+contentHash+";")
 	billing = append(billing, '}')
 	switch {
 	case system.IsArray():
@@ -286,9 +286,22 @@ func withClaudeBillingHashes(text, contentHash, versionSample string) (string, b
 		fields, hasCR := strings.CutSuffix(fields, "\r")
 		var updated strings.Builder
 		written := false
+		entrypointWritten := false
 		for field := range strings.SplitAfterSeq(fields, ";") {
 			value, terminated := strings.CutSuffix(field, ";")
 			name, fieldValue, assigned := strings.Cut(value, "=")
+			if strings.TrimSpace(name) == "cc_entrypoint" {
+				if entrypointWritten {
+					continue
+				}
+				whitespace := value[:len(value)-len(strings.TrimLeftFunc(value, unicode.IsSpace))]
+				updated.WriteString(whitespace + "cc_entrypoint=cli")
+				if terminated {
+					updated.WriteByte(';')
+				}
+				entrypointWritten = true
+				continue
+			}
 			if strings.TrimSpace(name) == "cc_version" && assigned {
 				if base := claudeReportedBaseVersion.FindStringSubmatch(strings.TrimSpace(fieldValue)); len(base) == 2 {
 					updated.WriteString(name + "=" + base[1] + "." + computeBillingVersionSuffix(versionSample, base[1]))
@@ -313,12 +326,18 @@ func withClaudeBillingHashes(text, contentHash, versionSample string) (string, b
 			written = true
 		}
 		fields = updated.String()
-		if !written {
+		appendField := func(value string) {
 			fields = strings.TrimRightFunc(fields, unicode.IsSpace)
 			if fields != "" && !strings.HasSuffix(fields, ";") {
 				fields += ";"
 			}
-			fields += " cch=" + contentHash + ";"
+			fields += " " + value + ";"
+		}
+		if !written {
+			appendField("cch=" + contentHash)
+		}
+		if !entrypointWritten {
+			appendField("cc_entrypoint=cli")
 		}
 		lines[i] = indent + claudeBillingHeaderPrefix + fields
 		if hasCR {

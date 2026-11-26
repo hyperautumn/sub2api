@@ -396,7 +396,10 @@ type haikuForwardKey struct{}
 type preserveClaudeAttributionKey struct{}
 
 func finishClaudeWireBody(ctx context.Context, body []byte) ([]byte, error) {
-	if ctx.Value(preserveClaudeAttributionKey{}) != true {
+	// Existing billing metadata must reflect the final request body regardless
+	// of whether the group routes subagents to Haiku. Keep unrelated Messages
+	// requests unchanged when they have no billing block and haven't opted in.
+	if ctx.Value(preserveClaudeAttributionKey{}) != true && !hasClaudeBillingAttribution(body) {
 		return body, nil
 	}
 	return finalizeClaudeClientAttribution(body)

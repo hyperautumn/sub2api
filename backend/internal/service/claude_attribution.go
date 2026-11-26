@@ -112,6 +112,32 @@ func reportedClaudeIndex(value string) *uint32 {
 	return &i
 }
 
+// hasClaudeBillingAttribution recognizes billing lines without assuming a
+// particular client, entrypoint, or set of optional metadata fields.
+func hasClaudeBillingAttribution(body []byte) bool {
+	hasLine := func(text gjson.Result) bool {
+		if text.Type != gjson.String {
+			return false
+		}
+		for line := range strings.SplitSeq(text.Str, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), claudeBillingHeaderPrefix) {
+				return true
+			}
+		}
+		return false
+	}
+	system := gjson.GetBytes(body, "system")
+	if !system.IsArray() {
+		return hasLine(system)
+	}
+	found := false
+	system.ForEach(func(_, block gjson.Result) bool {
+		found = block.Get("type").Str == "text" && hasLine(block.Get("text"))
+		return !found
+	})
+	return found
+}
+
 // finalizeClaudeClientAttribution refreshes billing content and version hashes
 // using the first user message's text and the reported base version.
 func finalizeClaudeClientAttribution(outbound []byte) ([]byte, error) {

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -9,6 +10,42 @@ import (
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
+
+func TestFinishClaudeWireBodyBillingIndependentOfSubagentRouting(t *testing.T) {
+	for _, system := range []string{
+		`[{"type":"text","text":"x-anthropic-billing-header: cc_version=2.1.37.old; cc_entrypoint=claude-desktop-3p; cc_prompt_id=keep-id;"}]`,
+		`"x-anthropic-billing-header: cc_version=2.1.37.old; cc_entrypoint=cli; cch=old;"`,
+		`[{"type":"text","text":"Keep this."},{"type":"text","text":"  x-anthropic-billing-header: cc_version=2.1.37.old; cc_entrypoint=other; cch=old;"}]`,
+	} {
+		body := []byte(`{"model":"claude-opus-5-5","system":` + system + `,"messages":[{"role":"user","content":"hey"}]}`)
+		want, err := finalizeClaudeClientAttribution(body)
+		require.NoError(t, err)
+		for _, enabled := range []bool{false, true} {
+			ctx := context.WithValue(context.Background(), preserveClaudeAttributionKey{}, enabled)
+			got, err := finishClaudeWireBody(ctx, body)
+			require.NoError(t, err)
+			require.Equal(t, string(want), string(got))
+			require.Contains(t, string(got), "cch=fa690;")
+			require.Contains(t, string(got), "cc_version=2.1.37.0d9;")
+			if strings.Contains(system, "cc_prompt_id") {
+				require.Contains(t, string(got), "cc_prompt_id=keep-id;")
+			}
+		}
+	}
+}
+
+func TestFinishClaudeWireBodyWithoutBillingKeepsUnrelatedRequests(t *testing.T) {
+	for _, body := range []string{
+		`{"model":"other-model","messages":[{"role":"user","content":"hey"}]}`,
+		`{"system":"Explain x-anthropic-billing-header: in this document.","messages":[]}`,
+		`{"system":[{"type":"text","text":"Keep this."}],"messages":[{"role":"user","content":"x-anthropic-billing-header: is quoted content."}]}`,
+		`{"thread":{"type":"continue","previous_message_id":"keep"}}`,
+	} {
+		got, err := finishClaudeWireBody(context.Background(), []byte(body))
+		require.NoError(t, err)
+		require.Equal(t, body, string(got))
+	}
+}
 
 func TestObserveClaudeAttributionRecordsOnlyBoundedFields(t *testing.T) {
 	const text = "x-anthropic-billing-header: cc_version=2.1.331.private-suffix; cc_entrypoint=cli; cc_is_subagent=true; cc_prompt_id=private-prompt; cc_prompt_index=0; cc_turn_index=4; cc_turn_origin=human; cc_prev_req=private-previous; cch=private-integrity;"
